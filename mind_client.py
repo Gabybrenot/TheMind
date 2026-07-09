@@ -1,19 +1,19 @@
 """
-The Mind - client Pygame
+The Mind - Pygame client
 
-Lancement (une fois mind_server.py demarre) :
-    python3 mind_client.py                       -> se connecte a localhost
-    python3 mind_client.py <ip_du_serveur>        -> se connecte a un serveur distant (LAN)
-    python3 mind_client.py <ip_du_serveur> <nom>  -> impose aussi le nom du joueur
+Launch (once mind_server.py is running):
+    python3 mind_client.py                       -> connects to localhost
+    python3 mind_client.py <server_ip>            -> connects to a remote server (LAN)
+    python3 mind_client.py <server_ip> <name>     -> also sets the player name
 
-Controles :
-  - Glisse une carte de ta main vers la table (zone verte) pour la jouer.
-  - Relache en dehors de la table pour la reprendre en main.
-  - Dans le lobby : boutons +/- pour regler les vies et les cartes de depart,
-    ESPACE ou clic pour demarrer (2 joueurs minimum).
-  - Pendant la partie : bouton "Trier" (ou touche D) pour inverser l'ordre
-    d'affichage de ta main (croissant / decroissant).
-  - Fin de partie : bouton "Rejouer" (ou ESPACE) pour retourner au salon.
+Controls:
+  - Drag a card from your hand toward the table (green zone) to play it.
+  - Release outside the table to take it back into your hand.
+  - In the lobby: +/- buttons to set the starting lives and cards,
+    SPACE or click to start (2 players minimum).
+  - During the game: "Sort" button (or D key) to flip the display order
+    of your hand (ascending / descending).
+  - End of game: "Play again" button (or SPACE) to return to the lobby.
 """
 
 import asyncio
@@ -39,9 +39,9 @@ SNAP_SPEED = 12.0
 
 
 # --------------------------------------------------------------------------
-# Reseau : tourne dans un thread a part, communique avec le thread Pygame
-# via une queue (messages entrants) et asyncio.run_coroutine_threadsafe
-# (messages sortants).
+# Networking: runs in a separate thread, talks to the Pygame thread via a
+# queue (incoming messages) and asyncio.run_coroutine_threadsafe (outgoing
+# messages).
 # --------------------------------------------------------------------------
 
 incoming = queue.Queue()
@@ -77,7 +77,7 @@ def send_message(msg):
 
 
 # --------------------------------------------------------------------------
-# Rendu des cartes
+# Card rendering
 # --------------------------------------------------------------------------
 
 pygame.init()
@@ -122,7 +122,7 @@ CARD_BACK_MINI = pygame.transform.smoothscale(CARD_BACK_SURFACE, (22, 32))
 
 
 def draw_mini_stack(pos, count):
-    """Petite pile de dos de cartes representant le nombre de cartes en main d'un joueur."""
+    """Small stack of card backs representing how many cards a player is holding."""
     shown = min(count, 5)
     for i in range(shown):
         offset = pygame.Vector2(i * 4 - (shown - 1) * 2, -i * 3)
@@ -162,9 +162,9 @@ def card_rect(card):
 
 
 def decompose_movement(origin, target, point):
-    """Decompose `point` en (progress, lateral) le long de l'axe origin->target.
-    Sert a la fois a encoder son propre geste et a le reconstruire pour un
-    siege distant, quelle que soit sa position autour de la table."""
+    """Decompose `point` into (progress, lateral) along the origin->target axis.
+    Used both to encode your own gesture and to reconstruct it for a remote
+    seat, whatever its position around the table."""
     forward = target - origin
     dist = forward.length() or 1.0
     forward_unit = forward / dist
@@ -224,7 +224,7 @@ def draw_banner(text, sub=None):
 
 
 # --------------------------------------------------------------------------
-# Etat du client
+# Client state
 # --------------------------------------------------------------------------
 
 class ClientState:
@@ -232,11 +232,11 @@ class ClientState:
         self.phase = "connecting"  # connecting | lobby | playing | game_over
         self.my_id = None
         self.error = None
-        self.players_public = {}   # id -> dict (ordre = ordre d'arrivee cote serveur)
+        self.players_public = {}   # id -> dict (order = order of arrival server-side)
         self.level = 1
         self.lives = 0
         self.pile = []
-        self.hand = []             # list[Card], main du joueur local
+        self.hand = []             # list[Card], local player's hand
         self.banner = ""
         self.banner_timer = 0.0
         self.game_over_won = False
@@ -277,11 +277,11 @@ def handle_message(msg):
         state.phase = "lobby"
 
     elif mtype == "join_refused":
-        state.error = msg.get("reason", "connexion refusee")
+        state.error = msg.get("reason", "connection refused")
         state.phase = "error"
 
     elif mtype == "connection_error":
-        state.error = msg.get("reason", "erreur de connexion")
+        state.error = msg.get("reason", "connection error")
         state.phase = "error"
 
     elif mtype == "state":
@@ -298,7 +298,7 @@ def handle_message(msg):
         state.phase = "playing"
         state.locked = True
         state.countdown_remaining = float(msg["seconds"])
-        state.banner = f"Niveau {state.level}"
+        state.banner = f"Level {state.level}"
         state.banner_timer = 2.0
         dragging_card = None
 
@@ -311,10 +311,10 @@ def handle_message(msg):
     elif mtype == "play_result":
         if msg["mistake"]:
             revealed = msg["revealed"]
-            extra = f", cartes revelees : {revealed}" if revealed else ""
-            state.banner = f"Erreur ! Carte {msg['value']} jouee trop tot{extra}"
+            extra = f", revealed cards: {revealed}" if revealed else ""
+            state.banner = f"Mistake! Card {msg['value']} played too early{extra}"
         else:
-            state.banner = f"Carte {msg['value']} jouee !"
+            state.banner = f"Card {msg['value']} played!"
         state.banner_timer = 2.5
 
     elif mtype == "game_over":
@@ -348,26 +348,26 @@ def draw_plus_minus_button(rect, label):
 
 def draw_lobby():
     screen.fill((25, 25, 35))
-    title = font_big.render("The Mind - salon d'attente", True, (255, 255, 255))
+    title = font_big.render("The Mind - waiting room", True, (255, 255, 255))
     screen.blit(title, title.get_rect(center=(WIDTH / 2, 90)))
     names = [p["name"] for p in state.players_public.values()]
     for i, name in enumerate(names):
         line = font_info.render(f"- {name}", True, (220, 220, 220))
         screen.blit(line, (WIDTH / 2 - 100, 150 + i * 28))
 
-    lives_label = font_info.render(f"Vies de depart : {state.settings['starting_lives']}", True, (220, 220, 230))
+    lives_label = font_info.render(f"Starting lives: {state.settings['starting_lives']}", True, (220, 220, 230))
     screen.blit(lives_label, lives_label.get_rect(center=(WIDTH / 2, HEIGHT - 230)))
     draw_plus_minus_button(LIVES_MINUS_RECT, "-")
     draw_plus_minus_button(LIVES_PLUS_RECT, "+")
 
-    level_label = font_info.render(f"Cartes de depart : {state.settings['starting_level']}", True, (220, 220, 230))
+    level_label = font_info.render(f"Starting cards: {state.settings['starting_level']}", True, (220, 220, 230))
     screen.blit(level_label, level_label.get_rect(center=(WIDTH / 2, HEIGHT - 180)))
     draw_plus_minus_button(LEVEL_MINUS_RECT, "-")
     draw_plus_minus_button(LEVEL_PLUS_RECT, "+")
 
     can_start = len(names) >= 2
     pygame.draw.rect(screen, (74, 125, 255) if can_start else (60, 60, 70), START_BUTTON_RECT, border_radius=10)
-    start_label = "Demarrer la partie" if can_start else "En attente d'un 2e joueur..."
+    start_label = "Start the game" if can_start else "Waiting for a 2nd player..."
     start_text = font_info.render(start_label, True, (255, 255, 255))
     screen.blit(start_text, start_text.get_rect(center=START_BUTTON_RECT.center))
 
@@ -382,7 +382,7 @@ def draw_playing():
 
     others = [p for pid, p in state.players_public.items() if pid != state.my_id]
     for seat_pos, p in zip(seat_positions(len(others)), others):
-        count_word = "carte" if p["cards_left"] <= 1 else "cartes"
+        count_word = "card" if p["cards_left"] <= 1 else "cards"
         name_surf = font_seat.render(f"{p['name']} - {p['cards_left']} {count_word}", True, (210, 210, 220))
         screen.blit(name_surf, name_surf.get_rect(center=(seat_pos.x, seat_pos.y - 34)))
         draw_mini_stack(seat_pos, p["cards_left"])
@@ -397,14 +397,14 @@ def draw_playing():
         blit_at(make_card_surface(dragging_card.value, (235, 235, 235)), dragging_card.pos)
 
     info = font_info.render(
-        f"Niveau {state.level}  |  Vies : {state.lives}  |  Cartes en main : {len(state.hand)}",
+        f"Level {state.level}  |  Lives: {state.lives}  |  Cards in hand: {len(state.hand)}",
         True, (255, 255, 255),
     )
     screen.blit(info, (20, 20))
 
     pygame.draw.rect(screen, (60, 60, 80), SORT_BUTTON_RECT, border_radius=6)
     pygame.draw.rect(screen, (140, 140, 170), SORT_BUTTON_RECT, width=2, border_radius=6)
-    sort_label = "Trier : decroissant" if state.sort_descending else "Trier : croissant"
+    sort_label = "Sort: descending" if state.sort_descending else "Sort: ascending"
     sort_text = font_info.render(sort_label, True, (255, 255, 255))
     screen.blit(sort_text, sort_text.get_rect(center=SORT_BUTTON_RECT.center))
 
@@ -414,7 +414,7 @@ def draw_playing():
 
     if state.locked:
         value = math.ceil(state.countdown_remaining)
-        label = "C'est parti !" if value <= 0 else str(value)
+        label = "Go!" if value <= 0 else str(value)
         text = font_big.render(label, True, (255, 255, 255))
         screen.blit(text, text.get_rect(center=(TABLE_CENTER.x, TABLE_CENTER.y)))
 
@@ -426,11 +426,11 @@ REPLAY_BUTTON_RECT.center = (WIDTH / 2, HEIGHT / 2 + 60)
 def draw_game_over():
     screen.fill((25, 25, 35))
     if state.game_over_won:
-        draw_banner("GAGNE !", f"Tous les niveaux termines (niveau {state.game_over_level})")
+        draw_banner("WON!", f"All levels completed (level {state.game_over_level})")
     else:
-        draw_banner("PERDU...", f"Plus de vies - niveau atteint : {state.game_over_level}")
+        draw_banner("LOST...", f"Out of lives - level reached: {state.game_over_level}")
     pygame.draw.rect(screen, (74, 125, 255), REPLAY_BUTTON_RECT, border_radius=10)
-    replay_text = font_info.render("Rejouer", True, (255, 255, 255))
+    replay_text = font_info.render("Play again", True, (255, 255, 255))
     screen.blit(replay_text, replay_text.get_rect(center=REPLAY_BUTTON_RECT.center))
 
 
@@ -441,7 +441,7 @@ def main():
     if len(sys.argv) > 2:
         player_name = sys.argv[2]
     else:
-        player_name = input("Ton nom : ").strip() or "Joueur"
+        player_name = input("Your name: ").strip() or "Player"
 
     uri = f"ws://{server_host}:{DEFAULT_PORT}"
     threading.Thread(target=network_thread, args=(uri, player_name), daemon=True).start()
@@ -536,11 +536,11 @@ def main():
 
         if state.phase == "connecting":
             screen.fill((25, 25, 35))
-            msg_surf = font_big.render("Connexion au serveur...", True, (255, 255, 255))
+            msg_surf = font_big.render("Connecting to server...", True, (255, 255, 255))
             screen.blit(msg_surf, msg_surf.get_rect(center=(WIDTH / 2, HEIGHT / 2)))
         elif state.phase == "error":
             screen.fill((40, 20, 20))
-            draw_banner("Erreur de connexion", state.error)
+            draw_banner("Connection error", state.error)
         elif state.phase == "lobby":
             draw_lobby()
         elif state.phase == "playing":

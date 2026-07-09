@@ -1,16 +1,16 @@
 """
-The Mind - serveur autoritaire + serveur web (2 a 8 joueurs)
+The Mind - authoritative server + web server (2 to 8 players)
 
-Lancement :
+Launch:
     python3 mind_server.py
 
-Ouvre http://localhost:8765/ dans un navigateur pour jouer (client web),
-ou lance mind_client.py pour la version Pygame - les deux parlent le meme
-protocole et peuvent se melanger dans la meme partie.
+Open http://localhost:8765/ in a browser to play (web client), or launch
+mind_client.py for the Pygame version - both speak the same protocol and
+can mix in the same game.
 
-Pour jouer avec des amis en dehors de ton reseau local, lance un tunnel
-(ex: ngrok http 8765) et envoie-leur le lien https public genere : la page
-web et le websocket passent tous les deux par le meme port.
+To play with friends outside your local network, start a tunnel (e.g.
+ngrok http 8765) and send them the generated public https link: the web
+page and the websocket both go through the same port.
 """
 
 import asyncio
@@ -80,8 +80,8 @@ class Game:
         self.players.pop(pid, None)
         self.votes.pop(pid, None)
         if not self.players:
-            # Plus personne connecte : on repart sur un salon vierge plutot
-            # que de rester bloque en "partie en cours" pour toujours.
+            # Nobody left connected: go back to a blank lobby instead of
+            # staying stuck in "game in progress" forever.
             self.started = False
             self.locked = False
             self.awaiting_votes = False
@@ -126,8 +126,8 @@ class Game:
         player.hand.remove(value)
         revealed = []
         if mistake:
-            # Regle du Mind : une carte jouee trop tot revele et defausse
-            # automatiquement toutes les cartes plus petites, chez tout le monde.
+            # The Mind's rule: a card played too early reveals and discards
+            # every smaller card, across everyone's hand, automatically.
             for p in self.players.values():
                 lower = [c for c in p.hand if c < value]
                 for c in lower:
@@ -193,8 +193,8 @@ async def send_hands():
 
 
 async def handle_defeat(fatal_value):
-    """Au lieu de finir la partie tout de suite : on fige le jeu, on revele
-    les mains restantes et on lance un vote sur le/la responsable."""
+    """Instead of ending the game right away: freeze it, reveal the
+    remaining hands, and open a vote on who's to blame."""
     game.locked = True
     game.awaiting_votes = True
     game.votes = {}
@@ -256,8 +256,8 @@ async def start_level():
         return
     game.deal_level()
     game.locked = True
-    # Les mains sont envoyees avant le decompte : chacun voit deja ses
-    # cartes pendant le "3, 2, 1" et peut commencer a reflechir.
+    # Hands are sent before the countdown: everyone already sees their
+    # cards during the "3, 2, 1" and can start thinking.
     await send_hands()
     await broadcast({"type": "level_countdown", "level": game.level, "lives": game.lives,
                       "seconds": COUNTDOWN_SECONDS})
@@ -289,12 +289,12 @@ async def websocket_handler(request):
         return ws
 
     join = json.loads(first.data)
-    name = (join.get("name") or "Joueur").strip()[:20] or "Joueur"
+    name = (join.get("name") or "Player").strip()[:20] or "Player"
 
     if game.started or len(game.players) >= MAX_PLAYERS:
         await ws.send_str(json.dumps({
             "type": "join_refused",
-            "reason": "partie deja lancee ou complete",
+            "reason": "game already started or full",
         }))
         await ws.close()
         return ws
@@ -388,5 +388,5 @@ def create_app():
 
 
 if __name__ == "__main__":
-    print(f"Serveur The Mind sur http://{HOST}:{PORT}/  (Ctrl+C pour arreter)")
+    print(f"The Mind server at http://{HOST}:{PORT}/  (Ctrl+C to stop)")
     web.run_app(create_app(), host=HOST, port=PORT, print=None)

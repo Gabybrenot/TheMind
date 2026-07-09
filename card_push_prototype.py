@@ -1,17 +1,18 @@
 """
-Prototype - The Mind : selection et poussee de carte a la souris
+Prototype - The Mind: mouse card selection and push
 
-Principe :
-  - Tu as une main de cartes (numeros uniques entre 1 et 100).
-  - Clique sur une carte et glisse-la (bouton maintenu) vers le tas au
-    centre de la table.
-  - Si tu la laches assez pres du tas, elle est jouee (posee sur la pile).
-  - Si tu la laches loin du tas, elle revient dans ta main.
-  - Tu peux la faire avancer, reculer, hesiter : tant que le bouton est
-    maintenu, c'est toi qui controles sa position.
+Concept:
+  - You have a hand of cards (unique numbers between 1 and 100).
+  - Click a card and drag it (button held) toward the pile in the
+    center of the table.
+  - If you release it close enough to the pile, it's played (placed on
+    the stack).
+  - If you release it far from the pile, it goes back to your hand.
+  - You can move it forward, back, hesitate: as long as the button is
+    held, you control its position.
 
-Touches :
-  - R : nouvelle donne (recommencer avec une nouvelle main)
+Keys:
+  - R: new deal (start over with a new hand)
 """
 
 import random
@@ -23,7 +24,7 @@ pygame.init()
 
 WIDTH, HEIGHT = 1100, 700
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
-pygame.display.set_caption("The Mind - prototype selection/poussee de carte")
+pygame.display.set_caption("The Mind - card selection/push prototype")
 clock = pygame.time.Clock()
 
 font_card = pygame.font.SysFont(None, 60)
@@ -33,11 +34,11 @@ CARD_W, CARD_H = 70, 100
 HAND_Y = HEIGHT - 100
 TABLE_CENTER = pygame.Vector2(WIDTH // 2, HEIGHT // 2 - 30)
 
-# la table est une grande ellipse ; RX/RY = demi-largeur / demi-hauteur
+# the table is a large ellipse; RX/RY = half-width / half-height
 TABLE_RX, TABLE_RY = 210, 135
 HAND_SIZE = 6
 
-SNAP_SPEED = 12.0  # vitesse de rattrapage (plus haut = plus rapide/rigide)
+SNAP_SPEED = 12.0  # catch-up speed (higher = faster/stiffer)
 
 
 class Card:
@@ -62,7 +63,7 @@ def hand_slot_x(index, count):
 
 
 def layout_hand(hand, dragging_card):
-    """Replace les cartes encore en main sur leur emplacement, sauf celle en cours de drag."""
+    """Places the cards still in hand back on their slot, except the one being dragged."""
     others = [c for c in hand if c is not dragging_card]
     for i, c in enumerate(others):
         c.target.update(hand_slot_x(i, len(others)), HAND_Y)
@@ -105,7 +106,7 @@ def draw_table():
 
 
 hand = deal_hand()
-played = []  # pile jouee, dans l'ordre
+played = []  # played pile, in order
 layout_hand(hand, None)
 for c in hand:
     c.pos.update(c.target)
@@ -131,8 +132,8 @@ while running:
                 dragging_card = None
 
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            # on prend la carte de main la plus proche sous le curseur
-            for c in reversed(hand):  # reversed: priorite a celle dessinee au-dessus
+            # pick the hand card closest to under the cursor
+            for c in reversed(hand):  # reversed: priority to the one drawn on top
                 if card_rect(c).collidepoint(mouse_pos):
                     dragging_card = c
                     c.dragging = True
@@ -143,7 +144,7 @@ while running:
             if dragging_card is not None:
                 dragging_card.dragging = False
                 if is_over_table(dragging_card.pos):
-                    # carte jouee : elle rejoint le tas, empilee au centre de la table
+                    # card played: it joins the pile, stacked at the center of the table
                     hand.remove(dragging_card)
                     dragging_card.played = True
                     stack_index = len(played)
@@ -158,18 +159,18 @@ while running:
                     layout_hand(hand, None)
                 dragging_card = None
 
-    # deplacement en cours (suit la souris)
+    # ongoing movement (follows the mouse)
     if dragging_card is not None:
         dragging_card.pos.update(mouse_pos)
 
-    # animation de rattrapage vers la cible pour toutes les autres cartes
+    # catch-up animation toward the target for every other card
     lerp_factor = min(1.0, SNAP_SPEED * dt)
     for c in hand + played:
         if c is dragging_card:
             continue
         c.pos += (c.target - c.pos) * lerp_factor
 
-    # --- rendu ---
+    # --- rendering ---
     screen.fill((25, 25, 35))
 
     draw_table()
@@ -182,9 +183,9 @@ while running:
     if dragging_card is not None:
         draw_card(dragging_card)
 
-    info = "Glisse une carte sur la table (zone verte) pour la jouer | R: nouvelle donne"
+    info = "Drag a card onto the table (green zone) to play it | R: new deal"
     screen.blit(font_info.render(info, True, (255, 255, 255)), (20, 20))
-    screen.blit(font_info.render(f"cartes en main: {len(hand)}  |  jouees: {len(played)}",
+    screen.blit(font_info.render(f"cards in hand: {len(hand)}  |  played: {len(played)}",
                                   True, (200, 200, 210)), (20, 48))
 
     pygame.display.flip()

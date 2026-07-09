@@ -1,7 +1,7 @@
-# Serveur (obligatoire) : sert le client web et gere la partie
+# Server (required): serves the web client and runs the game
 aiohttp>=3.9
 
-# Client de bureau optionnel (mind_client.py) - inutile si tu joues
-# uniquement depuis le navigateur
+# Optional desktop client (mind_client.py) - not needed if you only
+# play from the browser
 pygame>=2.5
 websockets>=12.0

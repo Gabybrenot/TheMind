@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+shame_scores.json
+.DS_Store

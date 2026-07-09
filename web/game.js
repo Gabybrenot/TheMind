@@ -92,10 +92,10 @@ let lastSentLateral = null;
 let pendingLateral = null;
 const PUSH_SEND_EPSILON_LATERAL = 1.5; // pixels
 
-// Decompose un point en (progress, lateral) le long de l'axe origin -> target :
-// progress = 0..1 sur cet axe, lateral = ecart perpendiculaire en pixels.
-// Sert a la fois a encoder son propre geste et a le reconstruire pour un
-// siege distant, quelle que soit sa position autour de la table.
+// Decompose a point into (progress, lateral) along the origin -> target axis:
+// progress = 0..1 along that axis, lateral = perpendicular offset in pixels.
+// Used both to encode your own gesture and to reconstruct it for a remote
+// seat, whatever its position around the table.
 function decomposeMovement(origin, target, point) {
   const fx = target.x - origin.x;
   const fy = target.y - origin.y;
@@ -126,7 +126,7 @@ function composePosition(origin, target, progress, lateral) {
 }
 
 // --------------------------------------------------------------------
-// Reseau
+// Networking
 // --------------------------------------------------------------------
 
 let ws = null;
@@ -138,14 +138,14 @@ function send(msg) {
 }
 
 async function connect() {
-  // Derriere un tunnel ngrok gratuit, le handshake WebSocket est intercepte
-  // par la page d'avertissement ("interstitiel") s'il n'a pas deja ete
-  // contourne. Cette requete prealable declenche le contournement (cookie)
-  // avant d'ouvrir le WebSocket. Sans rapport avec ngrok, elle est sans effet.
+  // Behind a free ngrok tunnel, the WebSocket handshake gets intercepted by
+  // the warning page ("interstitial") unless it's already been bypassed.
+  // This request triggers the bypass (cookie) before opening the WebSocket.
+  // Unrelated to ngrok, it has no effect.
   try {
     await fetch(location.origin + "/", { headers: { "ngrok-skip-browser-warning": "true" } });
   } catch (err) {
-    // ignore : pas bloquant, on tente quand meme la connexion WebSocket
+    // ignore: not blocking, we still attempt the WebSocket connection
   }
 
   const protocol = location.protocol === "https:" ? "wss" : "ws";
@@ -154,12 +154,12 @@ async function connect() {
   ws.addEventListener("open", () => {
     const btn = joinForm.querySelector("button");
     btn.disabled = false;
-    btn.textContent = "Rejoindre";
+    btn.textContent = "Join";
   });
 
   ws.addEventListener("close", () => {
     if (state.phase !== "game_over" && !joinError.textContent) {
-      joinError.textContent = "Connexion au serveur perdue.";
+      joinError.textContent = "Connection to server lost.";
     }
   });
 
@@ -172,7 +172,7 @@ connect();
 
 joinForm.addEventListener("submit", (evt) => {
   evt.preventDefault();
-  const name = nameInput.value.trim() || "Joueur";
+  const name = nameInput.value.trim() || "Player";
   send({ type: "join", name });
   joinForm.querySelector("button").disabled = true;
 });
@@ -201,7 +201,7 @@ function handleMessage(msg) {
         updateLobby();
       }
       if (state.awaitingVotes) {
-        voteStatus.textContent = `${state.votesCast} / ${state.players.length} ont vote`;
+        voteStatus.textContent = `${state.votesCast} / ${state.players.length} voted`;
       }
       break;
 
@@ -215,7 +215,7 @@ function handleMessage(msg) {
       state.myVote = null;
       defeatPanel.classList.add("hidden");
       setPhase("playing");
-      showBanner(`Niveau ${state.level}`, 2.0);
+      showBanner(`Level ${state.level}`, 2.0);
       startInlineCountdown(msg.seconds);
       break;
 
@@ -229,10 +229,10 @@ function handleMessage(msg) {
 
     case "play_result":
       if (msg.mistake) {
-        const extra = msg.revealed.length ? `, cartes revelees : ${msg.revealed.join(", ")}` : "";
-        showBanner(`Erreur ! Carte ${msg.value} jouee trop tot${extra}`, 3.0);
+        const extra = msg.revealed.length ? `, revealed cards: ${msg.revealed.join(", ")}` : "";
+        showBanner(`Mistake! Card ${msg.value} played too early${extra}`, 3.0);
       } else {
-        showBanner(`Carte ${msg.value} jouee !`, 1.5);
+        showBanner(`Card ${msg.value} played!`, 1.5);
       }
       break;
 
@@ -282,15 +282,15 @@ chatToggle.addEventListener("click", () => {
 });
 
 // --------------------------------------------------------------------
-// Revelation de defaite + vote du fautif
+// Defeat reveal + blame vote
 // --------------------------------------------------------------------
 
 function showDefeatPanel() {
   const reveal = state.defeatReveal;
   defeatTiming.textContent =
     reveal.seconds !== null
-      ? `${reveal.seconds.toFixed(1)} s se sont ecoulees entre l'avant-derniere carte et la carte fatale (${reveal.value}).`
-      : `Carte fatale : ${reveal.value}.`;
+      ? `${reveal.seconds.toFixed(1)}s elapsed between the second-to-last card and the fatal card (${reveal.value}).`
+      : `Fatal card: ${reveal.value}.`;
 
   voteButtons.innerHTML = "";
   for (const p of state.players) {
@@ -305,7 +305,7 @@ function showDefeatPanel() {
     });
     voteButtons.appendChild(btn);
   }
-  voteStatus.textContent = `${state.votesCast} / ${state.players.length} ont vote`;
+  voteStatus.textContent = `${state.votesCast} / ${state.players.length} voted`;
   voteSection.classList.remove("hidden");
   voteResultBox.classList.add("hidden");
   defeatPanel.classList.remove("hidden");
@@ -315,11 +315,11 @@ function showVoteResult(msg) {
   voteSection.classList.add("hidden");
   const lines = Object.entries(msg.tally)
     .sort((a, b) => b[1] - a[1])
-    .map(([name, count]) => `${name} : ${count} voix`);
-  const blamedText = msg.blamed.length ? msg.blamed.join(" et ") : "personne (egalite generale)";
+    .map(([name, count]) => `${name} : ${count} vote${count > 1 ? "s" : ""}`);
+  const blamedText = msg.blamed.length ? msg.blamed.join(" and ") : "no one (complete tie)";
   voteResultBox.innerHTML = "";
   const title = document.createElement("p");
-  title.innerHTML = `<strong>Blame collectif : ${blamedText}</strong> 🙈`;
+  title.innerHTML = `<strong>Collective blame: ${blamedText}</strong> 🙈`;
   voteResultBox.appendChild(title);
   for (const line of lines) {
     const p = document.createElement("p");
@@ -330,7 +330,7 @@ function showVoteResult(msg) {
 }
 
 // --------------------------------------------------------------------
-// Phases / ecrans
+// Phases / screens
 // --------------------------------------------------------------------
 
 function setPhase(phase) {
@@ -352,10 +352,10 @@ function setPhase(phase) {
     state.myVote = null;
   }
   if (phase === "game_over") {
-    gameoverTitle.textContent = state.gameOverWon ? "GAGNE !" : "PERDU...";
+    gameoverTitle.textContent = state.gameOverWon ? "WON!" : "LOST...";
     gameoverSub.textContent = state.gameOverWon
-      ? `Tous les niveaux termines (niveau ${state.gameOverLevel})`
-      : `Plus de vies - niveau atteint : ${state.gameOverLevel}`;
+      ? `All levels completed (level ${state.gameOverLevel})`
+      : `Out of lives - level reached: ${state.gameOverLevel}`;
   }
 }
 
@@ -364,7 +364,7 @@ function updateLobby() {
   for (const p of state.players) {
     const li = document.createElement("li");
     const shameTag = p.shame > 0 ? ` \u{1F648}${p.shame}` : "";
-    li.textContent = p.name + (p.id === state.myId ? " (toi)" : "") + shameTag;
+    li.textContent = p.name + (p.id === state.myId ? " (you)" : "") + shameTag;
     playerList.appendChild(li);
   }
   if (document.activeElement !== settingLives) settingLives.value = state.settings.starting_lives;
@@ -373,8 +373,8 @@ function updateLobby() {
   const enoughPlayers = state.players.length >= 2;
   startButton.disabled = !enoughPlayers;
   startButton.textContent = enoughPlayers
-    ? `Demarrer la partie (${state.players.length} joueurs)`
-    : "En attente d'un 2e joueur...";
+    ? `Start the game (${state.players.length} players)`
+    : "Waiting for a 2nd player...";
 }
 
 settingLives.addEventListener("change", sendConfig);
@@ -394,7 +394,7 @@ replayButton.addEventListener("click", () => setPhase("lobby"));
 
 sortToggle.addEventListener("click", () => {
   state.sortDescending = !state.sortDescending;
-  sortToggle.textContent = state.sortDescending ? "Trier : decroissant" : "Trier : croissant";
+  sortToggle.textContent = state.sortDescending ? "Sort: descending" : "Sort: ascending";
   layoutHand(draggingCard);
 });
 
@@ -404,7 +404,7 @@ function showBanner(text, seconds) {
 }
 
 // --------------------------------------------------------------------
-// Main du joueur
+// Player's hand
 // --------------------------------------------------------------------
 
 function handSlotX(index, count) {
@@ -473,7 +473,7 @@ function cardAt(pos) {
 }
 
 // --------------------------------------------------------------------
-// Entrees souris / tactile
+// Mouse / touch input
 // --------------------------------------------------------------------
 
 function getCanvasPos(evt) {
@@ -530,7 +530,7 @@ canvas.addEventListener("pointerup", endDrag);
 canvas.addEventListener("pointercancel", endDrag);
 
 // --------------------------------------------------------------------
-// Rendu
+// Rendering
 // --------------------------------------------------------------------
 
 function makeCardSurface(value, fill) {
@@ -634,9 +634,9 @@ function drawTable(highlight) {
   ctx.stroke();
 }
 
-// Materialise les cartes d'un joueur en petit eventail (pas une simple pile
-// abstraite) : dos de carte tant qu'elles sont cachees, faces visibles une
-// fois revelees en fin de partie perdue.
+// Materializes a player's cards as a small fan (not just an abstract
+// stack): card backs while hidden, faces once revealed at the end of a
+// lost game.
 function drawHandFan(centerX, y, count, faceUp, values, highlightDiff) {
   if (count <= 0) return;
   const spacing = Math.min(22, 150 / count);
@@ -705,8 +705,8 @@ function frame(now) {
 
   if (state.phase === "playing") {
     renderPlaying();
-    hudLevel.textContent = `Niveau ${state.level}`;
-    hudLives.textContent = `Vies : ${state.lives}`;
+    hudLevel.textContent = `Level ${state.level}`;
+    hudLives.textContent = `Lives: ${state.lives}`;
   }
 
   requestAnimationFrame(frame);
@@ -732,7 +732,7 @@ function renderPlaying() {
     ctx.fillStyle = "#d2d2dc";
     ctx.font = "16px system-ui, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(`${p.name} - ${p.cards_left} carte${p.cards_left > 1 ? "s" : ""}${shameTag}`, seat.x, seat.y - 34);
+    ctx.fillText(`${p.name} - ${p.cards_left} card${p.cards_left > 1 ? "s" : ""}${shameTag}`, seat.x, seat.y - 34);
 
     const revealed = state.defeatReveal && state.defeatReveal.hands.find((h) => h.id === p.id);
     if (revealed) {
@@ -753,7 +753,7 @@ function renderPlaying() {
   if (draggingCard) blitRotated(cardImage(draggingCard.value), draggingCard.x, draggingCard.y, 0);
 
   if (state.locked) {
-    const label = state.countdownValue > 0 ? String(state.countdownValue) : "C'est parti !";
+    const label = state.countdownValue > 0 ? String(state.countdownValue) : "Go!";
     ctx.font = "bold 90px system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -767,5 +767,5 @@ function renderPlaying() {
 
 requestAnimationFrame(frame);
 
-// Expose l'etat pour le debug (console navigateur : window.__debugState)
+// Expose state for debugging (browser console: window.__debugState)
 window.__debugState = state;
