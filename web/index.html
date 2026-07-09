@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>The Mind</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<div id="overlay-join" class="overlay">
+  <h1>The Mind</h1>
+  <form id="join-form">
+    <input id="name-input" type="text" placeholder="Ton nom" maxlength="20" autocomplete="off" required />
+    <button type="submit" disabled>Connexion...</button>
+  </form>
+  <p id="join-error" class="error"></p>
+</div>
+
+<div id="overlay-lobby" class="overlay hidden">
+  <h1>Salon d'attente</h1>
+  <ul id="player-list"></ul>
+  <div class="settings">
+    <label>Vies de depart
+      <input id="setting-lives" type="number" min="1" max="20" value="3" />
+    </label>
+    <label>Cartes de depart (niveau 1)
+      <input id="setting-level" type="number" min="1" max="20" value="1" />
+    </label>
+  </div>
+  <button id="start-button" disabled>En attente d'un 2e joueur...</button>
+</div>
+
+<div id="overlay-gameover" class="overlay hidden">
+  <h1 id="gameover-title"></h1>
+  <p id="gameover-sub"></p>
+  <button id="replay-button">Rejouer</button>
+</div>
+
+<div id="game-screen" class="hidden">
+  <div id="hud">
+    <span id="hud-level"></span>
+    <span id="hud-lives"></span>
+    <button id="sort-toggle">Trier : croissant</button>
+  </div>
+  <div id="banner"></div>
+  <canvas id="game" width="1200" height="900"></canvas>
+
+  <div id="defeat-panel" class="hidden">
+    <p id="defeat-timing"></p>
+    <div id="vote-section">
+      <p>Qui blâmes-tu ?</p>
+      <div id="vote-buttons"></div>
+      <p id="vote-status"></p>
+    </div>
+    <div id="vote-result-box" class="hidden"></div>
+  </div>
+</div>
+
+<div id="chat-panel" class="hidden">
+  <div id="chat-header">
+    <span>Chat</span>
+    <button id="chat-toggle" type="button" aria-label="Afficher/masquer le chat">&#128172;</button>
+  </div>
+  <div id="chat-messages"></div>
+  <form id="chat-form">
+    <input id="chat-input" type="text" placeholder="Message..." maxlength="300" autocomplete="off" />
+    <button type="submit">Envoyer</button>
+  </form>
+</div>
+
+<script src="game.js"></script>
+</body>
+</html>
