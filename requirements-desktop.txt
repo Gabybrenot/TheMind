@@ -1,0 +1,3 @@
+# Optional desktop client (mind_client.py) - not needed to play from the browser
+pygame>=2.5
+websockets>=12.0

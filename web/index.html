@@ -4,21 +4,36 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>The Mind</title>
+<meta name="description" content="A cooperative card game for 2 to 8 players, right in the browser." />
+<meta property="og:title" content="Join my game of The Mind" />
+<meta property="og:description" content="Open the link, enter your name, play. Nothing to install." />
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
 
+<div id="connection-status" class="hidden" role="status"></div>
+
 <div id="overlay-join" class="overlay">
   <h1>The Mind</h1>
+  <p id="join-room"></p>
   <form id="join-form">
     <input id="name-input" type="text" placeholder="Your name" maxlength="20" autocomplete="off" required />
-    <button type="submit" disabled>Connecting...</button>
+    <button type="submit">Join</button>
   </form>
   <p id="join-error" class="error"></p>
 </div>
 
 <div id="overlay-lobby" class="overlay hidden">
   <h1>Waiting room</h1>
+  <div id="share">
+    <img id="share-qr" alt="QR code to join this game" width="150" height="150" />
+    <div id="share-text">
+      <p>Invite your friends: send the link or have them scan the code.</p>
+      <input id="share-link" type="text" readonly aria-label="Link to this game" />
+      <button id="share-button" type="button">Copy the link</button>
+      <p id="share-note"></p>
+    </div>
+  </div>
   <ul id="player-list"></ul>
   <div class="settings">
     <label>Starting lives

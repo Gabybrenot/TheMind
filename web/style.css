@@ -17,6 +17,7 @@ html, body {
 }
 
 body.with-chat {
+  --chat-w: 300px;
   padding-right: var(--chat-w);
   padding-bottom: var(--chat-h);
 }
@@ -107,6 +108,13 @@ button:hover:not(:disabled) {
   font-weight: bold;
 }
 
+#join-form {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
 .error {
   color: #ff8080;
   min-height: 1.2em;
@@ -146,7 +154,9 @@ button:hover:not(:disabled) {
 canvas {
   background: #191924;
   max-width: 100%;
-  height: auto;
+  /* The hand is at the bottom of the canvas: keep it on screen. */
+  max-height: calc(100vh - 90px - var(--chat-h));
+  max-height: calc(100dvh - 90px - var(--chat-h));
   touch-action: none;
 }
 
@@ -293,4 +303,101 @@ canvas {
 
 #vote-result-box {
   font-size: 0.92rem;
+}
+
+#connection-status {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  padding: 8px 12px;
+  background: #7a4b12;
+  text-align: center;
+  font-size: 0.95rem;
+}
+
+#join-room {
+  margin: 0;
+  color: #cfcfe0;
+}
+
+#share {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  max-width: 480px;
+  padding: 14px;
+  background: #20202e;
+  border-radius: 12px;
+  text-align: left;
+}
+
+#share-qr {
+  flex-shrink: 0;
+  border-radius: 6px;
+}
+
+#share-text {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+#share p {
+  margin: 0;
+  font-size: 0.9rem;
+  color: #cfcfe0;
+}
+
+#share #share-note {
+  color: #ffdc78;
+}
+
+#share-note:empty {
+  display: none;
+}
+
+#share-link {
+  width: 100%;
+}
+
+#player-list li.away {
+  opacity: 0.55;
+}
+
+/* Lobby taller than the screen: scroll instead of cutting off the top. */
+.overlay {
+  overflow-y: auto;
+}
+
+.overlay::before,
+.overlay::after {
+  content: "";
+  margin: auto;
+}
+
+@media (max-width: 900px) {
+  body.with-chat {
+    --chat-w: 0px;
+    --chat-h: 46px;
+  }
+}
+
+@media (max-width: 480px) {
+  .overlay {
+    gap: 12px;
+    padding: 14px;
+  }
+
+  .overlay h1 {
+    font-size: 1.7rem;
+    margin: 0;
+  }
+
+  #share-qr {
+    width: 110px;
+    height: 110px;
+  }
 }

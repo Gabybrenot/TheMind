@@ -5,6 +5,7 @@ Launch (once mind_server.py is running):
     python3 mind_client.py                       -> connects to localhost
     python3 mind_client.py <server_ip>            -> connects to a remote server (LAN)
     python3 mind_client.py <server_ip> <name>     -> also sets the player name
+    python3 mind_client.py "<game link>" <name>   -> joins the room of a shared link
 
 Controls:
   - Drag a card from your hand toward the table (green zone) to play it.
@@ -23,6 +24,7 @@ import queue
 import random
 import sys
 import threading
+from urllib.parse import parse_qs, urlsplit
 
 import pygame
 import websockets
@@ -49,19 +51,28 @@ net_loop = None
 net_ws = None
 
 
-def network_thread(uri, name):
+def parse_address(address):
+    """(websocket uri, room or None) from a shared link or a bare host."""
+    if "://" not in address:
+        return f"ws://{address}:{DEFAULT_PORT}/ws", None
+    link = urlsplit(address)
+    scheme = "wss" if link.scheme == "https" else "ws"
+    return f"{scheme}://{link.netloc}/ws", parse_qs(link.query).get("room", [None])[0]
+
+
+def network_thread(uri, name, room):
     global net_loop
     net_loop = asyncio.new_event_loop()
     asyncio.set_event_loop(net_loop)
-    net_loop.run_until_complete(network_main(uri, name))
+    net_loop.run_until_complete(network_main(uri, name, room))
 
 
-async def network_main(uri, name):
+async def network_main(uri, name, room):
     global net_ws
     try:
         async with websockets.connect(uri) as ws:
             net_ws = ws
-            await ws.send(json.dumps({"type": "join", "name": name}))
+            await ws.send(json.dumps({"type": "join", "name": name, "room": room}))
             async for raw in ws:
                 incoming.put(json.loads(raw))
     except Exception as exc:
@@ -443,8 +454,8 @@ def main():
     else:
         player_name = input("Your name: ").strip() or "Player"
 
-    uri = f"ws://{server_host}:{DEFAULT_PORT}"
-    threading.Thread(target=network_thread, args=(uri, player_name), daemon=True).start()
+    uri, room = parse_address(server_host)
+    threading.Thread(target=network_thread, args=(uri, player_name, room), daemon=True).start()
 
     running = True
     while running:
