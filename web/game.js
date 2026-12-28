@@ -1,20 +1,7 @@
 "use strict";
 
-const WIDTH = 1200;
-const HEIGHT = 900;
-const CARD_W = 70;
-const CARD_H = 100;
-const HAND_Y = HEIGHT - 100;
-const TABLE_CENTER = { x: WIDTH / 2, y: 320 };
-const TABLE_RX = 210;
-const TABLE_RY = 135;
-const SEAT_RX = 440;
-const SEAT_RY = 230;
-const SNAP_SPEED = 12;
-const PUSH_SEND_EPSILON = 0.003;
-
-const canvas = document.getElementById("game");
-const ctx = canvas.getContext("2d");
+const MOVE_SEND_MS = 30; // the hand's position is sent about 30 times a second
+const PLAY_ANSWER_MS = 1200; // after that, an unanswered card goes back to the hand
 
 const overlayJoin = document.getElementById("overlay-join");
 const overlayLobby = document.getElementById("overlay-lobby");
@@ -25,6 +12,7 @@ const joinForm = document.getElementById("join-form");
 const nameInput = document.getElementById("name-input");
 const joinError = document.getElementById("join-error");
 const joinButton = joinForm.querySelector("button");
+const joinCharacters = document.getElementById("join-characters");
 const joinRoom = document.getElementById("join-room");
 const connectionStatus = document.getElementById("connection-status");
 
@@ -34,21 +22,28 @@ const shareQr = document.getElementById("share-qr");
 const shareNote = document.getElementById("share-note");
 
 const playerList = document.getElementById("player-list");
+const animalPicker = document.getElementById("animal-picker");
 const settingLives = document.getElementById("setting-lives");
 const settingLevel = document.getElementById("setting-level");
 const startButton = document.getElementById("start-button");
 
 const gameoverTitle = document.getElementById("gameover-title");
 const gameoverSub = document.getElementById("gameover-sub");
+const gameoverCharacters = document.getElementById("gameover-characters");
 const replayButton = document.getElementById("replay-button");
 
 const hudLevel = document.getElementById("hud-level");
 const hudLives = document.getElementById("hud-lives");
 const sortToggle = document.getElementById("sort-toggle");
 const bannerEl = document.getElementById("banner");
+const bannerTitle = document.getElementById("banner-title");
+const bannerSub = document.getElementById("banner-sub");
+const bannerCards = document.getElementById("banner-cards");
 
 const chatPanel = document.getElementById("chat-panel");
 const chatToggle = document.getElementById("chat-toggle");
+const chatClose = document.getElementById("chat-close");
+const chatUnread = document.getElementById("chat-unread");
 const chatMessages = document.getElementById("chat-messages");
 const chatForm = document.getElementById("chat-form");
 const chatInput = document.getElementById("chat-input");
@@ -69,69 +64,38 @@ const state = {
   pile: [],
   hand: [],
   settings: { starting_lives: 3, starting_level: 1 },
-  banner: "",
-  bannerTimer: 0,
   sortDescending: false,
   gameOverWon: false,
   gameOverLevel: 0,
   locked: false,
-  countdownValue: 0,
+  hintVisible: false, // how to play, until the first card of a game
   defeatReveal: null,
   awaitingVotes: false,
   votesCast: 0,
   myVote: null,
 };
 
-let inlineCountdownTimer = null;
+let countdownTimer = null;
 
-function startInlineCountdown(seconds) {
-  state.countdownValue = seconds;
-  clearInterval(inlineCountdownTimer);
-  inlineCountdownTimer = setInterval(() => {
-    state.countdownValue -= 1;
-    if (state.countdownValue <= 0) clearInterval(inlineCountdownTimer);
-  }, 1000);
+function startCountdown(seconds) {
+  clearInterval(countdownTimer);
+  let left = seconds;
+  const tick = () => {
+    if (left <= 0) {
+      clearInterval(countdownTimer);
+      return;
+    }
+    Table.showBigText(String(left), 0.95);
+    left -= 1;
+  };
+  tick();
+  countdownTimer = setInterval(tick, 1000);
 }
 
 let draggingCard = null;
-let lastSentProgress = null;
-let pendingProgress = null;
-let lastSentLateral = null;
-let pendingLateral = null;
-const PUSH_SEND_EPSILON_LATERAL = 1.5; // pixels
-
-// Decompose a point into (progress, lateral) along the origin -> target axis:
-// progress = 0..1 along that axis, lateral = perpendicular offset in pixels.
-// Used both to encode your own gesture and to reconstruct it for a remote
-// seat, whatever its position around the table.
-function decomposeMovement(origin, target, point) {
-  const fx = target.x - origin.x;
-  const fy = target.y - origin.y;
-  const dist = Math.hypot(fx, fy) || 1;
-  const fux = fx / dist;
-  const fuy = fy / dist;
-  const pux = fuy;
-  const puy = -fux;
-  const rx = point.x - origin.x;
-  const ry = point.y - origin.y;
-  const forward = rx * fux + ry * fuy;
-  const lateral = rx * pux + ry * puy;
-  return { progress: Math.max(0, Math.min(1, forward / dist)), lateral };
-}
-
-function composePosition(origin, target, progress, lateral) {
-  const fx = target.x - origin.x;
-  const fy = target.y - origin.y;
-  const dist = Math.hypot(fx, fy) || 1;
-  const fux = fx / dist;
-  const fuy = fy / dist;
-  const pux = fuy;
-  const puy = -fux;
-  return {
-    x: origin.x + fux * progress * dist + pux * lateral,
-    y: origin.y + fuy * progress * dist + puy * lateral,
-  };
-}
+let hoveredCard = null;
+let lastSentMove = null;
+let lastSentAt = 0;
 
 // --------------------------------------------------------------------
 // Networking
@@ -181,6 +145,7 @@ function connect() {
       type: "join",
       room,
       name: nameInput.value.trim() || "Player",
+      animal: localStorage.getItem("mindze-animal"),
       // This tab's seat, or else the one another tab of this browser left.
       token: sessionStorage.getItem(seatKey),
       previous: localStorage.getItem(seatKey),
@@ -316,6 +281,7 @@ function handleMessage(msg) {
       state.level = msg.level;
       state.lives = msg.lives;
       state.pile = msg.pile;
+      if (msg.started) Table.syncPile(msg.pile);
       state.settings = msg.settings;
       state.awaitingVotes = msg.awaiting_votes;
       state.votesCast = msg.votes_cast;
@@ -327,22 +293,19 @@ function handleMessage(msg) {
       }
       break;
 
+    case "move": {
+      const mover = state.players.find((p) => p.id === msg.id);
+      if (mover) Object.assign(mover, { pushing: msg.pushing, progress: msg.progress, lateral: msg.lateral });
+      break;
+    }
+
     case "level_countdown":
-      state.level = msg.level;
-      state.lives = msg.lives;
-      state.pile = [];
-      draggingCard = null;
-      state.locked = true;
-      state.defeatReveal = null;
-      state.myVote = null;
-      defeatPanel.classList.add("hidden");
-      setPhase("playing");
-      showBanner(`Level ${state.level}`, 2.0);
-      startInlineCountdown(msg.seconds);
+      onLevelCountdown(msg);
       break;
 
     case "level_go":
       state.locked = false;
+      Table.showBigText("Go", 0.7);
       break;
 
     case "hand":
@@ -350,12 +313,7 @@ function handleMessage(msg) {
       break;
 
     case "play_result":
-      if (msg.mistake) {
-        const extra = msg.revealed.length ? `, revealed cards: ${msg.revealed.join(", ")}` : "";
-        showBanner(`Mistake! Card ${msg.value} played too early${extra}`, 3.0);
-      } else {
-        showBanner(`Card ${msg.value} played!`, 1.5);
-      }
+      onPlayResult(msg);
       break;
 
     case "defeat_reveal":
@@ -374,21 +332,103 @@ function handleMessage(msg) {
       break;
 
     case "chat":
-      appendChatMessage(msg.name, msg.text, msg.id === state.myId);
+      appendChatMessage(msg.name, msg.text, msg.id);
       break;
   }
 }
 
-function appendChatMessage(name, text, mine) {
+function findPlayer(id) {
+  return state.players.find((p) => p.id === id) || { name: "Someone", animal: "cat" };
+}
+
+function onLevelCountdown(msg) {
+  const cleared = state.phase === "playing" && msg.level > state.level;
+  if (!cleared) state.hintVisible = true;
+  state.level = msg.level;
+  state.lives = msg.lives;
+  state.pile = [];
+  Table.clearPile(cleared ? 0.9 : 0);
+  draggingCard = null;
+  state.locked = true;
+  state.defeatReveal = null;
+  state.myVote = null;
+  defeatPanel.classList.add("hidden");
+  setPhase("playing");
+  if (cleared && performance.now() - mistakeAt < 500) {
+    // The mistake also ended the level: keep saying what happened.
+    bannerSub.textContent += ` Next: level ${msg.level}.`;
+  } else if (cleared) {
+    showBanner({ title: `Level ${msg.level - 1} cleared`, sub: `Stay focused. Level ${msg.level}.`, tone: "good", seconds: 2.4 });
+    Table.setMoodForAll("proud", 1.6);
+  } else {
+    showBanner({ title: `Level ${msg.level}`, sub: "Nobody breathes.", seconds: 2.4 });
+  }
+  startCountdown(msg.seconds);
+}
+
+let mistakeAt = -Infinity;
+
+function onPlayResult(msg) {
+  state.hintVisible = false;
+  const mine = msg.player === state.myId;
+  const card = mine && state.hand.find((c) => c.value === msg.value);
+  Table.cardPlayed(msg.value, msg.player, card && card.move);
+  if (!msg.mistake) {
+    Table.setMoodForAll("relief", 0.8);
+    return;
+  }
+  mistakeAt = performance.now();
+  Table.shake();
+  Table.setMoodForAll("shock", 2.5);
+  showBanner({
+    title: "Too early.",
+    sub: `${mine ? "You" : findPlayer(msg.player).name} played ${msg.value}, but someone had lower:`,
+    cards: msg.revealed,
+    tone: "bad",
+    seconds: 3.4,
+  });
+}
+
+function miniCard(value) {
+  const el = document.createElement("span");
+  el.className = "mini-card";
+  el.textContent = value;
+  return el;
+}
+
+function portrait(id, mood) {
+  const img = document.createElement("img");
+  img.className = "portrait";
+  img.alt = "";
+  img.src = portraitUrl(findPlayer(id).animal, mood);
+  return img;
+}
+
+let unread = 0;
+
+function setUnread(count) {
+  unread = count;
+  chatUnread.textContent = count > 9 ? "9+" : count;
+  chatUnread.classList.toggle("hidden", count === 0);
+}
+
+function appendChatMessage(name, text, id) {
+  const mine = id === state.myId;
   const div = document.createElement("div");
   div.className = "chat-msg" + (mine ? " mine" : "");
+  const body = document.createElement("div");
   const nameSpan = document.createElement("span");
   nameSpan.className = "chat-name";
-  nameSpan.textContent = name + " : ";
-  div.appendChild(nameSpan);
-  div.appendChild(document.createTextNode(text));
+  nameSpan.textContent = name;
+  body.append(nameSpan, text);
+  div.append(portrait(id), body);
   chatMessages.appendChild(div);
   chatMessages.scrollTop = chatMessages.scrollHeight;
+  if (!mine) {
+    Table.say(id, text, 3 + Math.min(4, text.length / 20));
+    // The panel is always open on large screens, where the button is hidden.
+    if (!chatPanel.classList.contains("expanded")) setUnread(unread + 1);
+  }
 }
 
 chatForm.addEventListener("submit", (evt) => {
@@ -399,9 +439,14 @@ chatForm.addEventListener("submit", (evt) => {
   chatInput.value = "";
 });
 
-chatToggle.addEventListener("click", () => {
-  chatPanel.classList.toggle("expanded");
-});
+function openChat(open) {
+  chatPanel.classList.toggle("expanded", open);
+  setUnread(0);
+  if (open) chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
+chatToggle.addEventListener("click", () => openChat(true));
+chatClose.addEventListener("click", () => openChat(false));
 
 // --------------------------------------------------------------------
 // Defeat reveal + blame vote
@@ -413,16 +458,31 @@ function voteCountText() {
 
 function showDefeatPanel() {
   const reveal = state.defeatReveal;
-  defeatTiming.textContent =
-    reveal.seconds !== null
-      ? `${reveal.seconds.toFixed(1)}s elapsed between the second-to-last card and the fatal card (${reveal.value}).`
-      : `Fatal card: ${reveal.value}.`;
+  hideBanner();
+  defeatTiming.replaceChildren(
+    miniCard(reveal.value),
+    reveal.seconds !== null ? ` was played too early, ${reveal.seconds.toFixed(1)}s after the card before.` : " was played too early.",
+  );
 
+  // Each choice shows the cards that player still had. The ones closest to
+  // the fatal card stand out.
+  const closest = Math.min(...reveal.hands.flatMap((h) => h.hand.map((v) => Math.abs(v - reveal.value))));
   voteButtons.innerHTML = "";
   for (const p of state.players) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.textContent = p.name;
+    const name = document.createElement("span");
+    name.className = "vote-name";
+    name.textContent = p.name;
+    const cards = document.createElement("span");
+    cards.className = "vote-cards";
+    const held = reveal.hands.find((h) => h.id === p.id);
+    for (const value of held ? held.hand : []) {
+      const el = miniCard(value);
+      el.classList.toggle("closest", Math.abs(value - reveal.value) === closest);
+      cards.appendChild(el);
+    }
+    btn.append(portrait(p.id), name, cards);
     btn.addEventListener("click", () => {
       state.myVote = p.id;
       send({ type: "vote", target_id: p.id });
@@ -441,7 +501,7 @@ function showVoteResult(msg) {
   voteSection.classList.add("hidden");
   const lines = Object.entries(msg.tally)
     .sort((a, b) => b[1] - a[1])
-    .map(([name, count]) => `${name} : ${count} vote${count > 1 ? "s" : ""}`);
+    .map(([name, count]) => `${name}: ${count} vote${count > 1 ? "s" : ""}`);
   const blamedText = msg.blamed.length ? msg.blamed.join(" and ") : "no one (complete tie)";
   voteResultBox.innerHTML = "";
   const title = document.createElement("p");
@@ -466,13 +526,15 @@ function setPhase(phase) {
   overlayJoin.classList.toggle("hidden", phase !== "join");
   overlayLobby.classList.toggle("hidden", phase !== "lobby");
   overlayGameOver.classList.toggle("hidden", phase !== "game_over");
-  gameScreen.classList.toggle("hidden", phase !== "playing");
+  // The table stays visible behind the end of a game.
+  gameScreen.classList.toggle("hidden", phase !== "playing" && phase !== "game_over");
 
   document.body.classList.toggle("with-chat", phase !== "join");
   chatPanel.classList.toggle("hidden", phase === "join");
 
   if (phase !== "playing") {
     defeatPanel.classList.add("hidden");
+    hideBanner();
   }
   if (phase === "lobby") {
     updateLobby();
@@ -480,10 +542,14 @@ function setPhase(phase) {
     state.myVote = null;
   }
   if (phase === "game_over") {
-    gameoverTitle.textContent = state.gameOverWon ? "WON!" : "LOST...";
-    gameoverSub.textContent = state.gameOverWon
-      ? `All levels completed (level ${state.gameOverLevel})`
-      : `Out of lives - level reached: ${state.gameOverLevel}`;
+    const won = state.gameOverWon;
+    overlayGameOver.classList.toggle("won", won);
+    gameoverTitle.textContent = won ? "One single mind." : "Out of sync.";
+    gameoverSub.textContent = won
+      ? `Every level completed, up to level ${state.gameOverLevel}.`
+      : `You reached level ${state.gameOverLevel}. Again. Seriously, this time.`;
+    gameoverCharacters.replaceChildren(...state.players.map((p) => portrait(p.id, won ? "proud" : "sad")));
+    if (won) Table.setMoodForAll("proud", 60);
   }
 }
 
@@ -492,10 +558,12 @@ function updateLobby() {
   for (const p of state.players) {
     const li = document.createElement("li");
     const shameTag = p.shame > 0 ? ` \u{1F648}${p.shame}` : "";
-    li.textContent = p.name + (p.id === state.myId ? " (you)" : "") + shameTag + (p.connected ? "" : " (away)");
+    const label = p.name + (p.id === state.myId ? " (you)" : "") + shameTag + (p.connected ? "" : " (away)");
+    li.append(portrait(p.id, p.connected ? "focus" : "sleep"), label);
     li.classList.toggle("away", !p.connected);
     playerList.appendChild(li);
   }
+  updateAnimalPicker();
   if (document.activeElement !== settingLives) settingLives.value = state.settings.starting_lives;
   if (document.activeElement !== settingLevel) settingLevel.value = state.settings.starting_level;
 
@@ -503,8 +571,34 @@ function updateLobby() {
   const enoughPlayers = present >= 2;
   startButton.disabled = !enoughPlayers;
   startButton.textContent = enoughPlayers
-    ? `Start the game (${present} players)`
+    ? `Start (${present} players)`
     : "Waiting for a 2nd player...";
+}
+
+const animalButtons = new Map();
+for (const [key, { name }] of Object.entries(ANIMALS)) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.title = name;
+  const img = document.createElement("img");
+  img.alt = name;
+  img.src = portraitUrl(key);
+  button.append(img);
+  button.addEventListener("click", () => {
+    localStorage.setItem("mindze-animal", key);
+    send({ type: "animal", animal: key });
+  });
+  animalPicker.append(button);
+  animalButtons.set(key, button);
+}
+
+function updateAnimalPicker() {
+  for (const [key, button] of animalButtons) {
+    const owner = state.players.find((p) => p.animal === key);
+    const mine = Boolean(owner) && owner.id === state.myId;
+    button.disabled = Boolean(owner) && !mine;
+    button.setAttribute("aria-pressed", mine);
+  }
 }
 
 // --------------------------------------------------------------------
@@ -526,7 +620,7 @@ const shareLabel = useShareSheet ? "Send the link" : "Copy the link";
 async function shareRoom() {
   if (useShareSheet) {
     try {
-      await navigator.share({ title: "The Mind", text: "Join my game of The Mind!", url: roomLink });
+      await navigator.share({ title: "MINDZE", text: "Join my game of MINDZE!", url: roomLink });
     } catch (err) {
       // share sheet closed without sending
     }
@@ -573,82 +667,74 @@ replayButton.addEventListener("click", () => setPhase("lobby"));
 
 sortToggle.addEventListener("click", () => {
   state.sortDescending = !state.sortDescending;
-  sortToggle.textContent = state.sortDescending ? "Sort: descending" : "Sort: ascending";
-  layoutHand(draggingCard);
+  sortToggle.textContent = state.sortDescending ? "100→1" : "1→100";
+  layoutHand();
 });
 
-function showBanner(text, seconds) {
-  state.banner = text;
-  state.bannerTimer = seconds;
+let bannerTimer = null;
+
+function hideBanner() {
+  clearTimeout(bannerTimer);
+  bannerEl.classList.add("hidden");
+}
+
+function showBanner({ title, sub = "", cards = [], tone = "", seconds }) {
+  bannerTitle.textContent = title;
+  bannerSub.textContent = sub;
+  const lowest = [...cards].sort((a, b) => a - b).slice(0, 10);
+  bannerCards.replaceChildren(...lowest.map(miniCard));
+  if (cards.length > lowest.length) bannerCards.append(`+ ${cards.length - lowest.length}`);
+  bannerEl.className = tone;
+  // Restart the entrance animation, even over a previous message.
+  bannerEl.style.animation = "none";
+  void bannerEl.offsetWidth;
+  bannerEl.style.animation = "";
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(hideBanner, seconds * 1000);
+}
+
+let shownLives = null;
+
+function updateHud() {
+  hudLevel.textContent = `Level ${state.level}`;
+  if (state.lives === shownLives) return;
+  hudLives.classList.toggle("hit", shownLives !== null && state.lives < shownLives);
+  shownLives = state.lives;
+  hudLives.setAttribute("aria-label", `Lives: ${state.lives}`);
+  hudLives.replaceChildren();
+  const compact = state.lives > (window.innerWidth <= 480 ? 3 : 5);
+  const hearts = compact ? 1 : Math.max(1, state.lives);
+  for (let i = 0; i < hearts; i++) {
+    const heart = document.createElement("i");
+    heart.className = state.lives > 0 ? "heart" : "heart lost";
+    hudLives.appendChild(heart);
+  }
+  if (compact) hudLives.append(`× ${state.lives}`);
 }
 
 // --------------------------------------------------------------------
 // Player's hand
 // --------------------------------------------------------------------
 
-function handSlotX(index, count) {
-  const totalWidth = (count - 1) * (CARD_W + 15);
-  const startX = WIDTH / 2 - totalWidth / 2;
-  return startX + index * (CARD_W + 15);
-}
-
-function sortedHand() {
-  const copy = [...state.hand];
-  copy.sort((a, b) => (state.sortDescending ? b.value - a.value : a.value - b.value));
-  return copy;
-}
-
-function layoutHand(exclude) {
-  const others = sortedHand().filter((c) => c !== exclude);
-  others.forEach((c, i) => {
-    c.tx = handSlotX(i, others.length);
-    c.ty = HAND_Y;
+function layoutHand() {
+  const others = state.hand
+    .filter((c) => c !== draggingCard)
+    .sort((a, b) => (state.sortDescending ? b.value - a.value : a.value - b.value));
+  Table.handSlots(others.length).forEach((slot, i) => {
+    others[i].tx = slot.x;
+    others[i].ty = slot.y;
+    others[i].tangle = slot.angle;
   });
+  // Drawn, and picked, in the order they overlap.
+  state.hand = draggingCard ? [...others, draggingCard] : others;
 }
 
 function reconcileHand(values) {
   const existing = new Map(state.hand.map((c) => [c.value, c]));
-  const newHand = [];
-  for (const v of values) {
-    let c = existing.get(v);
-    let isNew = false;
-    if (!c) {
-      c = { value: v, x: 0, y: 0, tx: 0, ty: 0 };
-      isNew = true;
-    }
-    c._isNew = isNew;
-    newHand.push(c);
-  }
-  state.hand = newHand;
-  layoutHand(null);
-  for (const c of state.hand) {
-    if (c._isNew) {
-      c.x = c.tx;
-      c.y = c.ty;
-      delete c._isNew;
-    }
-  }
-}
-
-function isOverTable(card) {
-  const dx = (card.x - TABLE_CENTER.x) / TABLE_RX;
-  const dy = (card.y - TABLE_CENTER.y) / TABLE_RY;
-  return dx * dx + dy * dy <= 1.0;
-}
-
-function cardAt(pos) {
-  for (let i = state.hand.length - 1; i >= 0; i--) {
-    const c = state.hand[i];
-    if (
-      pos.x >= c.x - CARD_W / 2 &&
-      pos.x <= c.x + CARD_W / 2 &&
-      pos.y >= c.y - CARD_H / 2 &&
-      pos.y <= c.y + CARD_H / 2
-    ) {
-      return c;
-    }
-  }
-  return null;
+  state.hand = values.map((value) => existing.get(value) || { value, x: null, y: null, angle: 0 });
+  if (!state.hand.includes(draggingCard)) draggingCard = null;
+  hoveredCard = null;
+  layoutHand();
 }
 
 // --------------------------------------------------------------------
@@ -656,298 +742,122 @@ function cardAt(pos) {
 // --------------------------------------------------------------------
 
 function getCanvasPos(evt) {
-  const rect = canvas.getBoundingClientRect();
-  const scaleX = canvas.width / rect.width;
-  const scaleY = canvas.height / rect.height;
-  return {
-    x: (evt.clientX - rect.left) * scaleX,
-    y: (evt.clientY - rect.top) * scaleY,
-  };
+  const rect = Table.canvas.getBoundingClientRect();
+  return { x: evt.clientX - rect.left, y: evt.clientY - rect.top };
 }
 
-canvas.addEventListener("pointerdown", (evt) => {
-  if (state.phase !== "playing" || state.locked) return;
+Table.canvas.addEventListener("pointerdown", (evt) => {
+  if (state.phase !== "playing" || state.locked || draggingCard) return;
+  const card = Table.cardAt(state.hand, getCanvasPos(evt));
+  if (!card || card.playedAt) return;
+  draggingCard = card;
+  hoveredCard = null;
+  card.angle = 0;
+  card.move = null;
+  lastSentMove = null;
+  Table.canvas.setPointerCapture(evt.pointerId);
+  layoutHand();
+});
+
+Table.canvas.addEventListener("pointermove", (evt) => {
   const pos = getCanvasPos(evt);
-  const c = cardAt(pos);
-  if (c) {
-    draggingCard = c;
-    lastSentProgress = null;
-    lastSentLateral = null;
-    pendingProgress = null;
-    pendingLateral = null;
-    canvas.setPointerCapture(evt.pointerId);
-    layoutHand(draggingCard);
+  if (!draggingCard) {
+    if (evt.pointerType === "mouse") {
+      hoveredCard = Table.cardAt(state.hand, pos);
+      Table.canvas.style.cursor = hoveredCard ? "grab" : "";
+    }
+    return;
   }
-});
-
-canvas.addEventListener("pointermove", (evt) => {
-  if (!draggingCard) return;
-  const pos = getCanvasPos(evt);
   draggingCard.x = pos.x;
-  draggingCard.y = pos.y;
-
-  const handAnchor = { x: handSlotX(0, 1), y: HAND_Y };
-  const { progress, lateral } = decomposeMovement(handAnchor, TABLE_CENTER, draggingCard);
-  pendingProgress = progress;
-  pendingLateral = lateral;
+  // Keep the card visible above the finger.
+  draggingCard.y = pos.y - (evt.pointerType === "touch" ? Table.handCardSize().h * 0.35 : 0);
 });
 
-function endDrag(evt) {
+function endDrag(play) {
   if (!draggingCard) return;
-  if (isOverTable(draggingCard)) {
-    send({ type: "play", value: draggingCard.value });
+  const card = draggingCard;
+  const move = Table.toMove(card);
+  draggingCard = null;
+  if (play && Table.isOnPile(move)) {
+    card.move = move;
+    card.playedAt = performance.now();
+    send({ type: "push", ...move }); // the others see it leave from the right place
+    send({ type: "play", value: card.value });
   } else {
     send({ type: "release" });
-    layoutHand(null);
   }
-  draggingCard = null;
-  pendingProgress = null;
-  pendingLateral = null;
+  layoutHand();
 }
 
-canvas.addEventListener("pointerup", endDrag);
-canvas.addEventListener("pointercancel", endDrag);
+Table.canvas.addEventListener("pointerup", () => endDrag(true));
+Table.canvas.addEventListener("pointercancel", () => endDrag(false));
+
+function sendMove(now) {
+  if (!draggingCard || now - lastSentAt < MOVE_SEND_MS) return;
+  const move = Table.toMove(draggingCard);
+  if (lastSentMove && move.progress === lastSentMove.progress && move.lateral === lastSentMove.lateral) return;
+  send({ type: "push", ...move });
+  lastSentMove = move;
+  lastSentAt = now;
+}
 
 // --------------------------------------------------------------------
-// Rendering
+// Animation loop
 // --------------------------------------------------------------------
-
-function makeCardSurface(value, fill) {
-  const off = document.createElement("canvas");
-  off.width = CARD_W;
-  off.height = CARD_H;
-  const c = off.getContext("2d");
-  drawRoundedRect(c, 0, 0, CARD_W, CARD_H, 10, fill, "#0a0a0a");
-  c.fillStyle = "#0f0f0f";
-  c.font = "bold 34px system-ui, sans-serif";
-  c.textAlign = "center";
-  c.textBaseline = "middle";
-  c.fillText(String(value), CARD_W / 2, CARD_H / 2 + 2);
-  return off;
-}
-
-function makeCardBack() {
-  const off = document.createElement("canvas");
-  off.width = CARD_W;
-  off.height = CARD_H;
-  const c = off.getContext("2d");
-  drawRoundedRect(c, 0, 0, CARD_W, CARD_H, 10, "#781422", "#0a0a0a");
-  drawRoundedRect(c, 7, 7, CARD_W - 14, CARD_H - 14, 8, null, "#a02d37", 3);
-  return off;
-}
-
-function drawRoundedRect(c, x, y, w, h, r, fill, stroke, lineWidth) {
-  c.beginPath();
-  c.moveTo(x + r, y);
-  c.arcTo(x + w, y, x + w, y + h, r);
-  c.arcTo(x + w, y + h, x, y + h, r);
-  c.arcTo(x, y + h, x, y, r);
-  c.arcTo(x, y, x + w, y, r);
-  c.closePath();
-  if (fill) {
-    c.fillStyle = fill;
-    c.fill();
-  }
-  if (stroke) {
-    c.strokeStyle = stroke;
-    c.lineWidth = lineWidth || 2;
-    c.stroke();
-  }
-}
-
-const cardBackImg = makeCardBack();
-const cardImgCache = new Map();
-
-function cardImage(value) {
-  if (!cardImgCache.has(value)) {
-    cardImgCache.set(value, makeCardSurface(value, "#ebebeb"));
-  }
-  return cardImgCache.get(value);
-}
-
-function blitRotated(img, x, y, angleDeg) {
-  ctx.save();
-  ctx.translate(x, y);
-  if (angleDeg) ctx.rotate((angleDeg * Math.PI) / 180);
-  ctx.drawImage(img, -CARD_W / 2, -CARD_H / 2);
-  ctx.restore();
-}
-
-function pileJitter(index) {
-  const rand = (n) => {
-    const x = Math.sin(n) * 10000;
-    return x - Math.floor(x);
-  };
-  const seed = index * 97 + 13;
-  return {
-    dx: (rand(seed) - 0.5) * 28,
-    dy: (rand(seed + 1) - 0.5) * 20 - index * 1.5,
-    angle: (rand(seed + 2) - 0.5) * 24,
-  };
-}
-
-function seatPositions(n) {
-  if (n <= 0) return [];
-  const startDeg = 200;
-  const endDeg = 340;
-  const pts = [];
-  for (let i = 0; i < n; i++) {
-    const t = n === 1 ? 0.5 : i / (n - 1);
-    const deg = startDeg + t * (endDeg - startDeg);
-    const rad = (deg * Math.PI) / 180;
-    pts.push({
-      x: TABLE_CENTER.x + Math.cos(rad) * SEAT_RX,
-      y: TABLE_CENTER.y + Math.sin(rad) * SEAT_RY,
-    });
-  }
-  return pts;
-}
-
-function drawTable(highlight) {
-  ctx.fillStyle = highlight ? "#2e6e46" : "#245a3a";
-  ctx.strokeStyle = "#143c26";
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.ellipse(TABLE_CENTER.x, TABLE_CENTER.y, TABLE_RX, TABLE_RY, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-}
-
-// Materializes a player's cards as a small fan (not just an abstract
-// stack): card backs while hidden, faces once revealed at the end of a
-// lost game.
-function drawHandFan(centerX, y, count, faceUp, values, highlightDiff) {
-  if (count <= 0) return;
-  const spacing = Math.min(22, 150 / count);
-  const startX = centerX - ((count - 1) * spacing) / 2;
-  for (let i = 0; i < count; i++) {
-    const x = startX + i * spacing;
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.scale(0.42, 0.42);
-    if (faceUp) {
-      const v = values[i];
-      ctx.drawImage(cardImage(v), -CARD_W / 2, -CARD_H / 2);
-      if (highlightDiff !== null && Math.abs(v - highlightDiff.value) === highlightDiff.min) {
-        ctx.lineWidth = 7;
-        ctx.strokeStyle = "#ffd24a";
-        ctx.strokeRect(-CARD_W / 2 - 4, -CARD_H / 2 - 4, CARD_W + 8, CARD_H + 8);
-      }
-    } else {
-      ctx.drawImage(cardBackImg, -CARD_W / 2, -CARD_H / 2);
-    }
-    ctx.restore();
-  }
-}
-
-function closestRevealDiff() {
-  if (!state.defeatReveal) return null;
-  let min = Infinity;
-  for (const h of state.defeatReveal.hands) {
-    for (const v of h.hand) {
-      min = Math.min(min, Math.abs(v - state.defeatReveal.value));
-    }
-  }
-  return Number.isFinite(min) ? { value: state.defeatReveal.value, min } : null;
-}
 
 let lastFrameTime = performance.now();
+let tableView = null;
 
 function frame(now) {
-  const dt = Math.min(0.05, (now - lastFrameTime) / 1000);
-  lastFrameTime = now;
-
-  if (pendingProgress !== null) {
-    const progressChanged =
-      lastSentProgress === null || Math.abs(pendingProgress - lastSentProgress) > PUSH_SEND_EPSILON;
-    const lateralChanged =
-      lastSentLateral === null || Math.abs(pendingLateral - lastSentLateral) > PUSH_SEND_EPSILON_LATERAL;
-    if (progressChanged || lateralChanged) {
-      send({ type: "push", progress: pendingProgress, lateral: pendingLateral });
-      lastSentProgress = pendingProgress;
-      lastSentLateral = pendingLateral;
-    }
-  }
-
-  if (state.bannerTimer > 0) {
-    state.bannerTimer -= dt;
-    bannerEl.textContent = state.banner;
-    if (state.bannerTimer <= 0) bannerEl.textContent = "";
-  }
-
-  const lerpFactor = Math.min(1, SNAP_SPEED * dt);
-  for (const c of state.hand) {
-    if (c === draggingCard) continue;
-    c.x += (c.tx - c.x) * lerpFactor;
-    c.y += (c.ty - c.y) * lerpFactor;
-  }
-
-  if (state.phase === "playing") {
-    renderPlaying();
-    hudLevel.textContent = `Level ${state.level}`;
-    hudLives.textContent = `Lives: ${state.lives}`;
-  }
-
   requestAnimationFrame(frame);
-}
+  const dt = Math.max(0, Math.min(0.05, (now - lastFrameTime) / 1000));
+  lastFrameTime = now;
+  if (state.phase !== "playing" && state.phase !== "game_over") return;
 
-function renderPlaying() {
-  ctx.clearRect(0, 0, WIDTH, HEIGHT);
-
-  const overTable = draggingCard && isOverTable(draggingCard);
-  drawTable(overTable);
-
-  state.pile.forEach((v, i) => {
-    const j = pileJitter(i);
-    blitRotated(cardImage(v), TABLE_CENTER.x + j.dx, TABLE_CENTER.y + j.dy, j.angle);
-  });
-
-  const revealDiff = closestRevealDiff();
-  const others = state.players.filter((p) => p.id !== state.myId);
-  const seats = seatPositions(others.length);
-  others.forEach((p, i) => {
-    const seat = seats[i];
-    const shameTag = p.shame > 0 ? `  🙈${p.shame}` : "";
-    ctx.fillStyle = "#d2d2dc";
-    ctx.font = "16px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(`${p.name} - ${p.cards_left} card${p.cards_left > 1 ? "s" : ""}${shameTag}${p.connected ? "" : " (away)"}`, seat.x, seat.y - 34);
-
-    const revealed = state.defeatReveal && state.defeatReveal.hands.find((h) => h.id === p.id);
-    if (revealed) {
-      drawHandFan(seat.x, seat.y, revealed.hand.length, true, revealed.hand, revealDiff);
-    } else {
-      const shown = p.pushing ? p.cards_left - 1 : p.cards_left;
-      drawHandFan(seat.x, seat.y, shown, false, null, null);
-      if (p.pushing) {
-        const ghost = composePosition(seat, TABLE_CENTER, p.progress, p.lateral || 0);
-        blitRotated(cardBackImg, ghost.x, ghost.y, 0);
-      }
-    }
-  });
-
+  sendMove(now);
+  updateHud();
+  if (Table.resize()) layoutHand();
   for (const c of state.hand) {
-    if (c !== draggingCard) blitRotated(cardImage(c.value), c.x, c.y, 0);
+    if (c.playedAt && now - c.playedAt > PLAY_ANSWER_MS) c.playedAt = 0;
   }
-  if (draggingCard) blitRotated(cardImage(draggingCard.value), draggingCard.x, draggingCard.y, 0);
 
-  if (state.locked) {
-    const label = state.countdownValue > 0 ? String(state.countdownValue) : "Go!";
-    ctx.font = "bold 90px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = "#000000";
-    ctx.strokeText(label, TABLE_CENTER.x, TABLE_CENTER.y);
-    ctx.fillStyle = "#ffffff";
-    ctx.fillText(label, TABLE_CENTER.x, TABLE_CENTER.y);
-  }
+  // Players in the order they sit, starting from your left.
+  const me = state.players.findIndex((p) => p.id === state.myId);
+  const others = [...state.players.slice(me + 1), ...state.players.slice(0, Math.max(0, me))];
+  tableView = {
+    others,
+    myId: state.myId,
+    animal: findPlayer(state.myId).animal,
+    hand: state.hand,
+    dragging: draggingCard,
+    hovered: hoveredCard,
+    revealed: new Map(state.defeatReveal ? state.defeatReveal.hands.map((h) => [h.id, h.hand]) : []),
+    defeated: Boolean(state.defeatReveal),
+    hint: state.hintVisible && !state.locked && !draggingCard ? "Push a card toward the middle" : "",
+  };
+  Table.render(tableView, dt);
 }
 
 requestAnimationFrame(frame);
 
+// Cards drawn before the font arrives would keep the wrong one.
+document.fonts.load(`800 20px ${FONT}`).then(() => {
+  cardFaces.clear();
+}).catch(() => {});
+
+for (const el of document.querySelectorAll(".logo")) el.src = logoUrl(COLORS.paper, COLORS.wall);
+document.getElementById("favicon").href = logoUrl(COLORS.paper, COLORS.ink);
+
+joinCharacters.append(...["fox", "owl", "panda", "rabbit", "frog"].map((key) => {
+  const img = document.createElement("img");
+  img.className = "portrait";
+  img.alt = "";
+  img.src = portraitUrl(key);
+  return img;
+}));
+
 nameInput.value = localStorage.getItem("themind-name") || "";
-joinRoom.textContent = roomFromLink ? `You're invited to room ${room}` : "";
+joinRoom.textContent = roomFromLink ? `You're invited to room ${room}` : "No talking. No signs. Just one mind.";
 setJoining(false);
 setupSharing();
 // Page reloaded (phones do it on their own to save memory): take the seat back.
@@ -955,3 +865,4 @@ if (sessionStorage.getItem(seatKey) && nameInput.value) join();
 
 // Expose state for debugging (browser console: window.__debugState)
 window.__debugState = state;
+window.__pushedCards = () => Table.pushedCards(tableView);

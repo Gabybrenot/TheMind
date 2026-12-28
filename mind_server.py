@@ -1,5 +1,5 @@
 """
-The Mind - authoritative server + web server (2 to 8 players)
+MINDZE - authoritative server + web server (2 to 8 players)
 
 Launch:
     python3 mind_server.py
@@ -46,6 +46,11 @@ LOBBY_GRACE_SECONDS = 600
 GAME_GRACE_SECONDS = 120
 CLOSE_REPLACED = 4001  # same player connected again from elsewhere
 
+# One per player in a room. The drawings are in web/art.js.
+ANIMALS = ["cat", "fox", "bear", "rabbit", "panda", "frog",
+           "owl", "koala", "tiger", "raccoon", "penguin", "pig"]
+MAX_LATERAL = 480.0  # as far sideways as the hand is from the pile
+
 
 def load_shame_scores():
     try:
@@ -73,6 +78,7 @@ class Player:
         self.ws = ws  # None while disconnected
         self.name = name
         self.token = token  # lets this player take their seat back
+        self.animal = ANIMALS[0]
         self.removal = None  # pending removal while disconnected
         self.hand = []
         self.pushing = False
@@ -119,6 +125,15 @@ class Game:
     def connected(self):
         return {pid: p for pid, p in self.players.items() if p.ws is not None}
 
+    def choose_animal(self, pid, wanted):
+        """Give a player the animal they want, or keep things as they are if
+        someone else has it. Newcomers get the first one that is free."""
+        taken = {p.animal for i, p in self.players.items() if i != pid}
+        if wanted in ANIMALS and wanted not in taken:
+            self.players[pid].animal = wanted
+        elif self.players[pid].animal in taken:
+            self.players[pid].animal = next(a for a in ANIMALS if a not in taken)
+
     def remove_player(self, pid):
         player = self.players.pop(pid, None)
         if player and player.removal:
@@ -161,7 +176,7 @@ class Game:
         player.hand.remove(value)
         revealed = []
         if mistake:
-            # The Mind's rule: a card played too early reveals and discards
+            # The rule of the game: a card played too early reveals and discards
             # every smaller card, across everyone's hand, automatically.
             for p in self.players.values():
                 lower = [c for c in p.hand if c < value]
@@ -200,6 +215,7 @@ def public_state(game):
             {
                 "id": pid,
                 "name": p.name,
+                "animal": p.animal,
                 "connected": p.ws is not None,
                 "cards_left": len(p.hand),
                 "pushing": p.pushing,
@@ -228,6 +244,21 @@ async def broadcast(game, msg):
 
 async def broadcast_state(game):
     await broadcast(game, public_state(game))
+
+
+async def broadcast_move(game, pid):
+    """A hand moving over the table, many times per second: only that, so
+    that the others see it with as little delay as possible."""
+    player = game.players[pid]
+    move = {"type": "move", "id": pid, "pushing": player.pushing,
+            "progress": player.progress, "lateral": player.lateral}
+    state = None
+    for i, p in list(game.players.items()):
+        if p.token is None:  # the desktop client only knows "state"
+            state = state or public_state(game)
+            await send_to(p, state)
+        elif i != pid:
+            await send_to(p, move)
 
 
 async def send_hands(game):
@@ -423,6 +454,7 @@ async def join_room(ws, join):
         # Clients that don't handle reconnection (desktop) send no "token" key.
         token = secrets.token_urlsafe(16) if "token" in join else None
         pid = game.add_player(ws, name, token)
+        game.choose_animal(pid, join.get("animal"))
 
     player = game.players[pid]
     await send_to(player, {"type": "welcome", "id": pid, "room": code, "token": player.token,
@@ -463,6 +495,10 @@ async def handle_message(game, pid, data):
             game.settings["starting_level"] = level
         await broadcast_state(game)
 
+    elif mtype == "animal" and not game.started:
+        game.choose_animal(pid, data.get("animal"))
+        await broadcast_state(game)
+
     elif mtype == "start" and not game.started:
         if len(game.connected()) >= 2:
             game.started = True
@@ -471,14 +507,14 @@ async def handle_message(game, pid, data):
     elif mtype == "push" and game.started and not game.locked:
         player.pushing = True
         player.progress = max(0.0, min(1.0, number(data.get("progress"))))
-        player.lateral = max(-400.0, min(400.0, number(data.get("lateral"))))
-        await broadcast_state(game)
+        player.lateral = max(-MAX_LATERAL, min(MAX_LATERAL, number(data.get("lateral"))))
+        await broadcast_move(game, pid)
 
     elif mtype == "release" and game.started and not game.locked:
         player.pushing = False
         player.progress = 0.0
         player.lateral = 0.0
-        await broadcast_state(game)
+        await broadcast_move(game, pid)
 
     elif mtype == "play" and game.started and not game.locked:
         value = data.get("value")
@@ -584,7 +620,7 @@ def lan_address():
 
 
 if __name__ == "__main__":
-    print(f"The Mind is running (Ctrl+C to stop)\n  On this computer:   http://localhost:{PORT}/", flush=True)
+    print(f"MINDZE is running (Ctrl+C to stop)\n  On this computer:   http://localhost:{PORT}/", flush=True)
     if lan_address():
         print(f"  On the same Wi-Fi:  http://{lan_address()}:{PORT}/", flush=True)
     web.run_app(create_app(), host=HOST, port=PORT, print=None)
