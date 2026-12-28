@@ -1,6 +1,7 @@
 "use strict";
 
 const MOVE_SEND_MS = 30; // the hand's position is sent about 30 times a second
+const DEFEAT_SILENCE_MS = 1300; // between the card that loses the game and the announcement
 const PLAY_ANSWER_MS = 1200; // after that, an unanswered card goes back to the hand
 
 const overlayJoin = document.getElementById("overlay-join");
@@ -49,7 +50,7 @@ const chatForm = document.getElementById("chat-form");
 const chatInput = document.getElementById("chat-input");
 
 const defeatPanel = document.getElementById("defeat-panel");
-const defeatTiming = document.getElementById("defeat-timing");
+const defeatReport = document.getElementById("defeat-report");
 const voteSection = document.getElementById("vote-section");
 const voteButtons = document.getElementById("vote-buttons");
 const voteStatus = document.getElementById("vote-status");
@@ -241,6 +242,7 @@ function onWelcome(msg) {
   connectionStatus.classList.add("hidden");
   setJoining(false);
   draggingCard = null;
+  clearTimeout(defeatTimer);
   if (msg.started) {
     state.locked = msg.locked;
     state.defeatReveal = null;
@@ -317,7 +319,7 @@ function handleMessage(msg) {
       break;
 
     case "defeat_reveal":
-      state.defeatReveal = { value: msg.value, seconds: msg.seconds_since_previous, hands: msg.hands };
+      state.defeatReveal = msg;
       showDefeatPanel();
       break;
 
@@ -339,6 +341,10 @@ function handleMessage(msg) {
 
 function findPlayer(id) {
   return state.players.find((p) => p.id === id) || { name: "Someone", animal: "cat" };
+}
+
+function nameOrYou(id) {
+  return id === state.myId ? "You" : findPlayer(id).name;
 }
 
 function onLevelCountdown(msg) {
@@ -367,6 +373,7 @@ function onLevelCountdown(msg) {
 }
 
 let mistakeAt = -Infinity;
+let defeatTimer = null;
 
 function onPlayResult(msg) {
   state.hintVisible = false;
@@ -378,11 +385,25 @@ function onPlayResult(msg) {
     return;
   }
   mistakeAt = performance.now();
+  if (msg.defeated) {
+    // The card lands, and for a moment nothing else happens.
+    state.locked = true;
+    clearTimeout(defeatTimer);
+    defeatTimer = setTimeout(() => {
+      state.lives = 0;
+      announceMistake(msg, "No lives left.");
+    }, DEFEAT_SILENCE_MS);
+  } else {
+    announceMistake(msg, "Too early.");
+  }
+}
+
+function announceMistake(msg, title) {
   Table.shake();
   Table.setMoodForAll("shock", 2.5);
   showBanner({
-    title: "Too early.",
-    sub: `${mine ? "You" : findPlayer(msg.player).name} played ${msg.value}, but someone had lower:`,
+    title,
+    sub: `${nameOrYou(msg.player)} played ${msg.value}, but someone had lower:`,
     cards: msg.revealed,
     tone: "bad",
     seconds: 3.4,
@@ -456,45 +477,117 @@ function voteCountText() {
   return `${state.votesCast} / ${state.players.filter((p) => p.connected).length} voted`;
 }
 
+function paragraph(...content) {
+  const p = document.createElement("p");
+  p.append(...content);
+  return p;
+}
+
+function bold(text) {
+  const el = document.createElement("strong");
+  el.textContent = text;
+  return el;
+}
+
+function describePosition(percent) {
+  if (percent < 20) return "still at the edge of the table";
+  if (percent < 50) return "partway";
+  if (percent < Table.PLAY_PERCENT) return "well forward";
+  return "over the pile, ready to drop";
+}
+
+// Where a card was between the edge of the table and its center.
+function positionGauge(percent) {
+  const gauge = document.createElement("div");
+  gauge.className = "gauge";
+  const track = document.createElement("div");
+  track.className = "gauge-track";
+  const mark = document.createElement("i");
+  mark.style.left = `${percent}%`;
+  track.append(mark);
+  gauge.append("Edge", track, "Center");
+  return gauge;
+}
+
+// What everyone needs to know to vote: who played what, when, and what the
+// player with the right card was doing.
+function mistakeReport({ player, value, previous, seconds, right_card: rightCard, hands }) {
+  const time = `${seconds.toFixed(1)} s`;
+  const lines = [
+    previous === null
+      ? paragraph(bold(nameOrYou(player)), " opened the level with ", miniCard(value), ` after ${time}.`)
+      : paragraph(bold(nameOrYou(player)), " placed ", miniCard(value), `, ${time} after `, miniCard(previous)),
+  ];
+  const holder = hands.find((h) => h.hand.includes(rightCard));
+  const themselves = holder.id === player;
+  lines.push(paragraph(bold(nameOrYou(holder.id)), themselves ? " also had the right card: " : " had the right card: ", miniCard(rightCard)));
+  if (themselves) return lines;
+
+  const onTable = holder.on_table;
+  if (!onTable) {
+    lines.push(paragraph("It was still in hand, not on the table."));
+    return lines;
+  }
+  const where = [bold(`${onTable.percent}%`), ` of the way to the center: ${describePosition(onTable.percent)}.`];
+  if (onTable.value === rightCard) {
+    lines.push(paragraph("It was on the table, ", ...where));
+  } else if (onTable.value === null) {
+    lines.push(paragraph("They had a card on the table, ", ...where));
+  } else {
+    lines.push(paragraph("It was still in hand. The card on the table was ", miniCard(onTable.value), ", ", ...where));
+  }
+  lines.push(positionGauge(onTable.percent));
+  return lines;
+}
+
+function addVoteChoice(targetId, ...content) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.append(...content);
+  btn.addEventListener("click", () => {
+    state.myVote = targetId;
+    send({ type: "vote", target_id: targetId });
+    [...voteButtons.children].forEach((b) => b.classList.remove("selected"));
+    btn.classList.add("selected");
+  });
+  voteButtons.appendChild(btn);
+  return btn;
+}
+
 function showDefeatPanel() {
   const reveal = state.defeatReveal;
+  clearTimeout(defeatTimer);
   hideBanner();
-  defeatTiming.replaceChildren(
-    miniCard(reveal.value),
-    reveal.seconds !== null ? ` was played too early, ${reveal.seconds.toFixed(1)}s after the card before.` : " was played too early.",
-  );
+  defeatReport.replaceChildren(...mistakeReport(reveal));
 
-  // Each choice shows the cards that player still had. The ones closest to
-  // the fatal card stand out.
-  const closest = Math.min(...reveal.hands.flatMap((h) => h.hand.map((v) => Math.abs(v - reveal.value))));
+  // Each choice shows what that player was holding. The cards that should
+  // have come before the fatal one stand out.
   voteButtons.innerHTML = "";
   for (const p of state.players) {
-    const btn = document.createElement("button");
-    btn.type = "button";
+    const held = reveal.hands.find((h) => h.id === p.id);
     const name = document.createElement("span");
     name.className = "vote-name";
     name.textContent = p.name;
+    const note = document.createElement("small");
+    if (p.id === reveal.player) note.textContent = `Played ${reveal.value}`;
+    else if (held && held.on_table) note.textContent = `${held.on_table.value ?? "A card"} out, ${held.on_table.percent}%`;
+    else note.textContent = "No card out";
+    name.append(note);
     const cards = document.createElement("span");
     cards.className = "vote-cards";
-    const held = reveal.hands.find((h) => h.id === p.id);
     for (const value of held ? held.hand : []) {
       const el = miniCard(value);
-      el.classList.toggle("closest", Math.abs(value - reveal.value) === closest);
+      el.classList.toggle("lower", value < reveal.value);
       cards.appendChild(el);
     }
-    btn.append(portrait(p.id), name, cards);
-    btn.addEventListener("click", () => {
-      state.myVote = p.id;
-      send({ type: "vote", target_id: p.id });
-      [...voteButtons.children].forEach((b) => b.classList.remove("selected"));
-      btn.classList.add("selected");
-    });
-    voteButtons.appendChild(btn);
+    addVoteChoice(p.id, portrait(p.id), name, cards);
   }
+  addVoteChoice(null, "Nobody's fault (blank vote)").classList.add("blank");
   voteStatus.textContent = voteCountText();
   voteSection.classList.remove("hidden");
   voteResultBox.classList.add("hidden");
   defeatPanel.classList.remove("hidden");
+  defeatPanel.scrollTop = 0;
 }
 
 function showVoteResult(msg) {
@@ -502,12 +595,13 @@ function showVoteResult(msg) {
   const lines = Object.entries(msg.tally)
     .sort((a, b) => b[1] - a[1])
     .map(([name, count]) => `${name}: ${count} vote${count > 1 ? "s" : ""}`);
-  const blamedText = msg.blamed.length ? msg.blamed.join(" and ") : "no one (complete tie)";
+  if (msg.blank) lines.push(`Blank: ${msg.blank} vote${msg.blank > 1 ? "s" : ""}`);
   voteResultBox.innerHTML = "";
   const title = document.createElement("p");
   const strong = document.createElement("strong");
-  strong.textContent = `Collective blame: ${blamedText}`; // names come from other players
-  title.append(strong, " 🙈");
+  // textContent: names come from other players
+  strong.textContent = msg.blamed.length ? `Collective blame: ${msg.blamed.join(" and ")} 🙈` : "It's nobody's fault.";
+  title.append(strong);
   voteResultBox.appendChild(title);
   for (const line of lines) {
     const p = document.createElement("p");
@@ -781,7 +875,7 @@ function endDrag(play) {
   if (play && Table.isOnPile(move)) {
     card.move = move;
     card.playedAt = performance.now();
-    send({ type: "push", ...move }); // the others see it leave from the right place
+    send({ type: "push", value: card.value, ...move }); // the others see it leave from the right place
     send({ type: "play", value: card.value });
   } else {
     send({ type: "release" });
@@ -796,7 +890,7 @@ function sendMove(now) {
   if (!draggingCard || now - lastSentAt < MOVE_SEND_MS) return;
   const move = Table.toMove(draggingCard);
   if (lastSentMove && move.progress === lastSentMove.progress && move.lateral === lastSentMove.lateral) return;
-  send({ type: "push", ...move });
+  send({ type: "push", value: draggingCard.value, ...move });
   lastSentMove = move;
   lastSentAt = now;
 }

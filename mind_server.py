@@ -17,6 +17,7 @@ import asyncio
 import io
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -36,6 +37,9 @@ SHAME_FILE = Path(__file__).parent / "shame_scores.json"
 MAX_PLAYERS = 8
 COUNTDOWN_SECONDS = 3
 VOTE_RESULT_DISPLAY_SECONDS = 5
+# The last mistake sinks in before the vote opens. The web client announces
+# the defeat partway through (DEFEAT_SILENCE_MS in web/game.js).
+DEFEAT_PAUSE_SECONDS = 3.5
 
 DEFAULT_ROOM = "MAIN"  # used by clients that don't name a room
 MAX_ROOMS = 200
@@ -84,6 +88,16 @@ class Player:
         self.pushing = False
         self.progress = 0.0
         self.lateral = 0.0
+        self.pushed = None  # card being pushed, only told to the others on defeat
+
+    def card_on_table(self):
+        """The card this player is pushing and how close to the center it is:
+        0% at the edge, where it leaves the hand, 100% on the pile."""
+        if not self.pushing:
+            return None
+        distance = math.hypot(1 - self.progress, self.lateral / MAX_LATERAL)
+        return {"value": self.pushed if self.pushed in self.hand else None,
+                "percent": round(100 * max(0.0, 1 - distance))}
 
 
 class Game:
@@ -95,11 +109,12 @@ class Game:
         self.level = 1
         self.lives = 3
         self.pile = []
-        self.play_times = []
+        self.play_times = []  # start of the level, then each card played
         self.settings = {"starting_lives": 3, "starting_level": 1}
         self.locked = False
         self.awaiting_votes = False
-        self.votes = {}
+        self.votes = {}  # {voter id: blamed id, or None for a blank vote}
+        self.mistake = None  # what the players need to know to judge the last mistake
         self.defeat = None  # last defeat_reveal message, while voting
         self.shame_scores = shame_scores.get(code, {})
         self.tasks = set()
@@ -167,6 +182,22 @@ class Game:
         lows = [min(p.hand) for p in self.players.values() if p.hand]
         return min(lows) if lows else None
 
+    def describe_mistake(self, pid, value, lowest):
+        """The situation as the wrong card lands, before smaller cards are
+        discarded."""
+        return {
+            "player": pid,
+            "value": value,
+            "previous": self.pile[-1] if self.pile else None,
+            "seconds": round(self.play_times[-1] - self.play_times[-2], 2),
+            "right_card": lowest,
+            "hands": [
+                {"id": i, "name": p.name, "hand": sorted(p.hand),
+                 "on_table": None if i == pid else p.card_on_table()}
+                for i, p in self.players.items()
+            ],
+        }
+
     def try_play(self, pid, value):
         player = self.players.get(pid)
         if player is None or value not in player.hand:
@@ -174,8 +205,10 @@ class Game:
         lowest = self.lowest_overall()
         mistake = value != lowest
         player.hand.remove(value)
+        self.play_times.append(time.monotonic())
         revealed = []
         if mistake:
+            self.mistake = self.describe_mistake(pid, value, lowest)
             # The rule of the game: a card played too early reveals and discards
             # every smaller card, across everyone's hand, automatically.
             for p in self.players.values():
@@ -185,7 +218,6 @@ class Game:
                     revealed.append(c)
             self.lives -= 1
         self.pile.append(value)
-        self.play_times.append(time.monotonic())
         player.pushing = False
         player.progress = 0.0
         player.lateral = 0.0
@@ -266,25 +298,14 @@ async def send_hands(game):
         await send_to(p, {"type": "hand", "hand": p.hand})
 
 
-async def handle_defeat(game, fatal_value):
-    """Instead of ending the game right away: freeze it, reveal the
-    remaining hands, and open a vote on who's to blame."""
-    game.locked = True
+async def handle_defeat(game):
+    """Instead of ending the game right away: leave the table frozen for a
+    moment, then reveal the hands and open a vote on who's to blame."""
+    await asyncio.sleep(DEFEAT_PAUSE_SECONDS)
     game.awaiting_votes = True
     game.votes = {}
-    seconds_since_previous = None
-    if len(game.play_times) >= 2:
-        seconds_since_previous = round(game.play_times[-1] - game.play_times[-2], 2)
-    hands = [
-        {"id": pid, "name": p.name, "hand": sorted(p.hand)}
-        for pid, p in game.players.items()
-    ]
-    game.defeat = {
-        "type": "defeat_reveal",
-        "value": fatal_value,
-        "seconds_since_previous": seconds_since_previous,
-        "hands": hands,
-    }
+    game.defeat = {"type": "defeat_reveal", **game.mistake}
+    await send_hands(game)
     await broadcast(game, game.defeat)
     await broadcast_state(game)
 
@@ -295,7 +316,11 @@ async def resolve_votes(game):
     tally = {}
     for target_pid in game.votes.values():
         tally[target_pid] = tally.get(target_pid, 0) + 1
-    max_votes = max(tally.values()) if tally else 0
+    blank = tally.pop(None, 0)
+    max_votes = max(tally.values(), default=0)
+    # Nobody is blamed unless they got more votes than "nobody's fault".
+    if blank >= max_votes:
+        max_votes = None
     blamed_names = []
     for target_pid, count in tally.items():
         if count == max_votes and target_pid in game.players:
@@ -313,6 +338,7 @@ async def resolve_votes(game):
     await broadcast(game, {
         "type": "vote_result",
         "tally": tally_by_name,
+        "blank": blank,
         "blamed": blamed_names,
         "shame_scores": game.shame_scores,
     })
@@ -340,6 +366,7 @@ async def start_level(game):
                       "seconds": COUNTDOWN_SECONDS})
     await broadcast_state(game)
     await asyncio.sleep(COUNTDOWN_SECONDS)
+    game.play_times = [time.monotonic()]
     game.locked = False
     await broadcast(game, {"type": "level_go"})
     await broadcast_state(game)
@@ -506,6 +533,7 @@ async def handle_message(game, pid, data):
 
     elif mtype == "push" and game.started and not game.locked:
         player.pushing = True
+        player.pushed = data.get("value")
         player.progress = max(0.0, min(1.0, number(data.get("progress"))))
         player.lateral = max(-MAX_LATERAL, min(MAX_LATERAL, number(data.get("lateral"))))
         await broadcast_move(game, pid)
@@ -523,19 +551,23 @@ async def handle_message(game, pid, data):
             defeated = game.lives <= 0
             level_done = not defeated and game.hands_empty()
             game.locked = defeated or level_done
-            await broadcast(game, {"type": "play_result", "player": pid, **result})
-            await send_hands(game)
+            await broadcast(game, {"type": "play_result", "player": pid,
+                                   "defeated": defeated, **result})
             if defeated:
-                await handle_defeat(game, value)
-            elif level_done:
+                # The others keep holding their cards until the vote.
+                await send_to(player, {"type": "hand", "hand": player.hand})
+                game.spawn(handle_defeat(game))
+                return
+            await send_hands(game)
+            if level_done:
                 game.level += 1
                 game.spawn(start_level(game))
             else:
                 await broadcast_state(game)
 
     elif mtype == "vote" and game.awaiting_votes:
-        target_id = data.get("target_id")
-        if isinstance(target_id, int) and target_id in game.players:
+        target_id = data.get("target_id", 0)  # null is a blank vote
+        if target_id is None or (isinstance(target_id, int) and target_id in game.players):
             game.votes[pid] = target_id
             await broadcast_state(game)
             if game.awaiting_votes and game.all_voted():

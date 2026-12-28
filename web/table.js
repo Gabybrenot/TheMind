@@ -17,6 +17,7 @@ const Table = (() => {
   const TABLE_R = 1.08;
   const HAND_R = 0.92; // where a card is when it leaves a hand
   const PILE_R = 0.3; // a card released closer than that is played
+  const PLAY_PERCENT = 100 * (1 - PILE_R / HAND_R); // the same, from the edge (0) to the center (100)
   const RINGS = [0.5, 0.71, HAND_R]; // marks to judge distances by
   const SEAT_R = 1.22;
   const CARD_W = 0.3;
@@ -908,6 +909,7 @@ const Table = (() => {
     say,
     showBigText,
     pushedCards,
+    PLAY_PERCENT,
     shake: () => (shake = 1),
   };
 })();
