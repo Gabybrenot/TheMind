@@ -7,6 +7,8 @@
 <meta name="description" content="A cooperative card game for 2 to 8 players, right in the browser." />
 <meta property="og:title" content="Join my game of The Mind" />
 <meta property="og:description" content="Open the link, enter your name, play. Nothing to install." />
+<meta name="theme-color" content="#ffc93c" />
+<link rel="preload" href="fonts/fredoka.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -14,7 +16,8 @@
 <div id="connection-status" class="hidden" role="status"></div>
 
 <div id="overlay-join" class="overlay">
-  <h1>The Mind</h1>
+  <div id="join-characters" class="characters"></div>
+  <h1 class="logo">The <span>M</span><span>i</span><span>n</span><span>d</span></h1>
   <p id="join-room"></p>
   <form id="join-form">
     <input id="name-input" type="text" placeholder="Your name" maxlength="20" autocomplete="off" required />
@@ -47,24 +50,32 @@
 </div>
 
 <div id="overlay-gameover" class="overlay hidden">
+  <div id="gameover-card">
+  <div id="gameover-characters" class="characters"></div>
   <h1 id="gameover-title"></h1>
   <p id="gameover-sub"></p>
   <button id="replay-button">Play again</button>
+  </div>
 </div>
 
 <div id="game-screen" class="hidden">
+  <canvas id="game"></canvas>
   <div id="hud">
     <span id="hud-level"></span>
-    <span id="hud-lives"></span>
-    <button id="sort-toggle">Sort: ascending</button>
+    <span id="hud-lives" role="img"></span>
+    <button id="sort-toggle" type="button" title="Change the order of your cards">1→100</button>
   </div>
-  <div id="banner"></div>
-  <canvas id="game" width="1200" height="900"></canvas>
+  <div id="banner" class="hidden" role="status">
+    <p id="banner-title"></p>
+    <p id="banner-sub"></p>
+    <div id="banner-cards"></div>
+  </div>
 
   <div id="defeat-panel" class="hidden">
+    <h2>Oh no, no lives left!</h2>
     <p id="defeat-timing"></p>
     <div id="vote-section">
-      <p>Who do you blame?</p>
+      <h3>Whose fault is it?</h3>
       <div id="vote-buttons"></div>
       <p id="vote-status"></p>
     </div>
@@ -73,17 +84,25 @@
 </div>
 
 <div id="chat-panel" class="hidden">
+  <button id="chat-toggle" type="button" aria-label="Open the chat">
+    <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path fill="currentColor" d="M12 3C6.5 3 2 6.8 2 11.5c0 2.6 1.4 4.900 3.500 6.500L5 22l4.600-2.300c.8.200 1.600.300 2.400.300 5.500 0 10-3.800 10-8.500S17.500 3 12 3z"/></svg>
+    <span id="chat-unread" class="hidden"></span>
+  </button>
+  <div id="chat-body">
   <div id="chat-header">
     <span>Chat</span>
-    <button id="chat-toggle" type="button" aria-label="Show/hide chat">&#128172;</button>
+    <button id="chat-close" type="button" aria-label="Close the chat">✕</button>
   </div>
   <div id="chat-messages"></div>
   <form id="chat-form">
     <input id="chat-input" type="text" placeholder="Message..." maxlength="300" autocomplete="off" />
     <button type="submit">Send</button>
   </form>
+  </div>
 </div>
 
+<script src="art.js"></script>
+<script src="table.js"></script>
 <script src="game.js"></script>
 </body>
 </html>

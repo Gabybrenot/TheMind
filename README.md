@@ -70,6 +70,10 @@ the command line.
 
 ## Features
 
+- The table seen from your own chair, with the other players sitting around
+  it. Each player gets a character that reacts to the game, and chat
+  messages show up in speech bubbles.
+- Cards colored by tens (1-10 blue, ... 91-100 purple).
 - Real-time drag-and-drop, with sideways movement visible to other
   players too (not just "moving forward/backward").
 - Other players' hands are materialized (individual card backs), not
@@ -79,7 +83,7 @@ the command line.
 - 3-2-1 countdown at the start of every level, cards already visible
   during the countdown.
 - Sort your hand ascending/descending.
-- Sidebar chat, available from the lobby through to the end of the game.
+- Chat (a column on computers, a button on phones), available from the lobby through to the end of the game.
 - On defeat: the game freezes, remaining hands are revealed (with the
   card closest to the one played too early highlighted), the time
   between the last two cards played is shown, then a vote decides who's
@@ -97,7 +101,10 @@ mind_server.py       Authoritative server (aiohttp): serves the web
 mind_client.py        Desktop Pygame client (optional)
 web/
   index.html          Web client page
-  game.js              Web client logic (Canvas rendering, networking)
+  game.js              Web client logic (networking, screens, your hand)
+  table.js             The 3D table and the players around it (Canvas)
+  art.js               Drawings: colors, cards, characters
+  fonts/               Fredoka font (SIL Open Font License)
   style.css            Styling
 requirements.txt      Server dependencies
 requirements-desktop.txt  Desktop client dependencies
