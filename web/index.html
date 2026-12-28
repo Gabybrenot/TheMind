@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>The Mind</title>
+<title>MINDZE</title>
+<link id="favicon" rel="icon" />
 <meta name="description" content="A cooperative card game for 2 to 8 players, right in the browser." />
-<meta property="og:title" content="Join my game of The Mind" />
+<meta property="og:title" content="Join my game of MINDZE" />
 <meta property="og:description" content="Open the link, enter your name, play. Nothing to install." />
-<meta name="theme-color" content="#ffc93c" />
-<link rel="preload" href="fonts/fredoka.woff2" as="font" type="font/woff2" crossorigin />
+<meta name="theme-color" content="#23958d" />
+<link rel="preload" href="fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -16,18 +17,21 @@
 <div id="connection-status" class="hidden" role="status"></div>
 
 <div id="overlay-join" class="overlay">
-  <div id="join-characters" class="characters"></div>
-  <h1 class="logo">The <span>M</span><span>i</span><span>n</span><span>d</span></h1>
+  <img class="logo" alt="" />
+  <h1 class="title">MINDZE</h1>
   <p id="join-room"></p>
   <form id="join-form">
     <input id="name-input" type="text" placeholder="Your name" maxlength="20" autocomplete="off" required />
     <button type="submit">Join</button>
   </form>
   <p id="join-error" class="error"></p>
+  <div id="join-characters" class="characters"></div>
 </div>
 
 <div id="overlay-lobby" class="overlay hidden">
   <h1>Waiting room</h1>
+  <h2 id="animal-title">Choose your animal</h2>
+  <div id="animal-picker" role="group" aria-labelledby="animal-title"></div>
   <div id="share">
     <img id="share-qr" alt="QR code to join this game" width="150" height="150" />
     <div id="share-text">
@@ -72,7 +76,7 @@
   </div>
 
   <div id="defeat-panel" class="hidden">
-    <h2>Oh no, no lives left!</h2>
+    <h2>No lives left.</h2>
     <p id="defeat-timing"></p>
     <div id="vote-section">
       <h3>Whose fault is it?</h3>

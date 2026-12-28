@@ -1,6 +1,6 @@
-# The Mind
+# MINDZE
 
-A cooperative card game for 2 to 8 players, on a phone or a computer, right
+A cooperative card game for 2 to 8 players inspired by The Mind, on a phone or a computer, right
 in the browser. Your friends have nothing to install: you send them a link.
 
 ## Playing with friends
@@ -71,9 +71,13 @@ the command line.
 ## Features
 
 - The table seen from your own chair, with the other players sitting around
-  it. Each player gets a character that reacts to the game, and chat
-  messages show up in speech bubbles.
-- Cards colored by tens (1-10 blue, ... 91-100 purple).
+  it, very focused.
+- Choose your animal in the waiting room (12 of them, one per player).
+- The distance between a pushed card and the pile is exactly the same on
+  every screen, whatever its size: the server relays positions on the table,
+  not pixels. Rings on the table help to judge it, and the center lights up
+  when a card is close enough to be played.
+- Chat messages show up in speech bubbles.
 - Real-time drag-and-drop, with sideways movement visible to other
   players too (not just "moving forward/backward").
 - Other players' hands are materialized (individual card backs), not
@@ -103,8 +107,8 @@ web/
   index.html          Web client page
   game.js              Web client logic (networking, screens, your hand)
   table.js             The 3D table and the players around it (Canvas)
-  art.js               Drawings: colors, cards, characters
-  fonts/               Fredoka font (SIL Open Font License)
+  art.js               Drawings: colors, logo, cards, animals
+  fonts/               Bricolage Grotesque font (SIL Open Font License)
   style.css            Styling
 requirements.txt      Server dependencies
 requirements-desktop.txt  Desktop client dependencies

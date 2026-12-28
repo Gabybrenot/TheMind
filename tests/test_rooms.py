@@ -98,6 +98,35 @@ class RoomsTest(AioHTTPTestCase):
         _, msg = await self.join("Cleo")
         self.assertEqual(msg["type"], "welcome")
 
+    async def test_animals_are_unique_and_can_be_changed(self):
+        a, wa = await self.join("Ana")
+        b, wb = await self.join("Bob")
+        animals = lambda m: [p["animal"] for p in m["players"]]
+        self.assertEqual(animals(await self.until(b, "state")), ["cat", "fox"])
+        await b.send_json({"type": "animal", "animal": "cat"})  # taken
+        await b.send_json({"type": "animal", "animal": "dragon"})  # unknown
+        await b.send_json({"type": "animal", "animal": "owl"})
+        state = await self.until(b, "state", lambda m: animals(m)[1] != "fox")
+        self.assertEqual(animals(state), ["cat", "owl"])
+
+    async def test_others_receive_the_exact_position_of_a_hand(self):
+        a, wa, _, b, _, _ = await self.start_two()
+        await a.send_json({"type": "push", "progress": 0.7312, "lateral": -431.25})
+        move = await self.until(b, "move")
+        self.assertEqual((move["id"], move["pushing"], move["progress"], move["lateral"]),
+                         (wa["id"], True, 0.7312, -431.25))
+        await a.send_json({"type": "release"})
+        self.assertFalse((await self.until(b, "move"))["pushing"])
+
+    async def test_desktop_client_still_receives_moves_as_state(self):
+        desktop = await self.client.ws_connect("/ws")
+        await desktop.send_json({"type": "join", "name": "Desk", "room": "ABCD"})
+        a, wa = await self.join("Ana")
+        await a.send_json({"type": "start"})
+        await self.until(a, "level_go")
+        await a.send_json({"type": "push", "progress": 0.5, "lateral": 0})
+        await self.until(desktop, "state", lambda m: m["players"][-1]["progress"] == 0.5)
+
     async def test_empty_room_is_deleted(self):
         mind_server.LOBBY_GRACE_SECONDS, saved = 0.05, mind_server.LOBBY_GRACE_SECONDS
         self.addCleanup(setattr, mind_server, "LOBBY_GRACE_SECONDS", saved)

@@ -1,126 +1,130 @@
 "use strict";
 
 // The table as seen from your chair: a small 3D scene projected onto a 2D
-// canvas. World axes: x to the right, y up (0 = table top), z away from you.
-// game.js owns the state of the game; this file only shows it.
+// canvas. World axes: x to the right, y up (0 = table top), z away from you;
+// the pile is at the origin. game.js owns the state of the game; this file
+// only shows it.
+//
+// The table is round and every hand starts at the same distance from the
+// pile (HAND_R). A card being pushed has one position on the table, the same
+// for everyone: each screen shows that very position from its own seat.
 
 const Table = (() => {
   const canvas = document.getElementById("game");
   const ctx = canvas.getContext("2d");
   const calmMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
-  const MAT_RADIUS = 0.46;
-  const PILE_CARD_W = 0.36;
-  const SEAT_GAP = 0.16; // from the edge of the table to a player
-  const HEAD = 0.2; // radius of a character's head
-  const HEAD_Y = 0.42; // height of its center above the table
+  const TABLE_R = 1.08;
+  const HAND_R = 0.92; // where a card is when it leaves a hand
+  const PILE_R = 0.3; // a card released closer than that is played
+  const RINGS = [0.5, 0.71, HAND_R]; // marks to judge distances by
+  const SEAT_R = 1.22;
+  const CARD_W = 0.3;
+  const CARD_H = CARD_W * CARD_RATIO;
+  const HEAD = 0.17; // half the width of a head
+  const HEAD_Y = 0.5; // height of its center above the table
   // The server carries sideways movement in the pixels of a 1200x900 screen
-  // where the hand is 480 px away from the center of the table.
+  // where the hand is 480 px away from the pile.
   const LATERAL_UNIT = 480;
 
   let W = 0;
   let H = 0;
-  let seats = []; // other players: { id, x, z, ... }
+  let seats = []; // other players: { id, angle, x, z, ... }
   const seatMemory = new Map(); // id -> animation state that outlives a frame
   let pile = []; // cards on the table: { value, from, t, dx, dz, angle }
   let leaving = []; // cards being cleared away after a level
-  let confetti = [];
-  let floats = []; // short texts rising above the table
   let bigText = null;
   let shake = 0;
-  let swayX = 0;
-  let swayTarget = 0;
+  let tension = 0; // 0 calm to 1: a card is about to be played
+  let ownArm = null; // your arm going back after playing: { x, y, t }
   let time = 0;
 
   // ------------------------------------------------------------------
   // Camera
   // ------------------------------------------------------------------
 
-  const cam = { x: 0, y: 1, z: -2, sin: 0, cos: 1, f: 0, cx: 0, cy: 0 };
-  let rx = 1.3; // half width and half depth of the table
-  let rz = 1;
+  const cam = { y: 1, z: -2, sin: 0, cos: 1, f: 0, cx: 0, cy: 0 };
   let portrait = false;
+  // Upright phones show the depth of the scene stretched, as if seen from
+  // higher up. It applies to everything on the table, marks included, so
+  // distances still compare the same way.
+  let stretch = 1;
 
-  function rawProject(x, y, z, f, cx, cy, camX) {
-    const dx = x - camX;
+  function rawProject(x, y, z, f, cx, cy) {
     const dy = y - cam.y;
-    const dz = z - cam.z;
+    const dz = z * stretch - cam.z;
     const depth = Math.max(0.05, dz * cam.cos - dy * cam.sin);
     const k = f / depth;
-    return { x: cx + dx * k, y: cy - (dy * cam.cos + dz * cam.sin) * k, k };
+    return { x: cx + x * k, y: cy - (dy * cam.cos + dz * cam.sin) * k, k };
   }
 
   function project(x, y, z) {
-    return rawProject(x, y, z, cam.f, cam.cx, cam.cy, cam.x);
+    return rawProject(x, y, z, cam.f, cam.cx, cam.cy);
+  }
+
+  // The point of the table top that is under a point of the screen.
+  function unproject(pos) {
+    const right = (pos.x - cam.cx) / cam.f;
+    const up = (cam.cy - pos.y) / cam.f;
+    const slope = Math.min(-0.05, up * cam.cos - cam.sin); // never above the horizon
+    const t = -cam.y / slope;
+    return { x: right * t, z: (cam.z + t * (cam.cos + up * cam.sin)) / stretch };
   }
 
   // Screen box, for a zoom of 1, that has to stay visible.
   function sceneBox() {
     const box = { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
     const include = (x, y, z) => {
-      const p = rawProject(x, y, z, 1, 0, 0, 0);
+      const p = rawProject(x, y, z, 1, 0, 0);
       box.left = Math.min(box.left, p.x);
       box.right = Math.max(box.right, p.x);
       box.top = Math.min(box.top, p.y);
       box.bottom = Math.max(box.bottom, p.y);
     };
     for (const s of seats) {
-      const z = Math.cos(s.angle) * (rz + SEAT_GAP);
-      const x = Math.sin(s.angle) * (rx + SEAT_GAP);
-      include(x - HEAD * 1.35, HEAD_Y + HEAD * 1.7, z);
-      include(x + HEAD * 1.35, HEAD_Y + HEAD * 1.7, z);
+      include(s.x - HEAD * 1.4, HEAD_Y + HEAD * 1.6, s.z);
+      include(s.x + HEAD * 1.4, HEAD_Y + HEAD * 1.6, s.z);
     }
-    for (const x of [-1, 1]) include(x * rx * 0.85, 0, rz * 0.5);
-    include(0, HEAD_Y + HEAD * 1.7, rz + SEAT_GAP);
-    include(0, 0, -MAT_RADIUS * 1.15);
+    for (const x of [-1, 1]) include(x * TABLE_R * 0.8, 0, 0.3);
+    include(0, HEAD_Y + HEAD * 1.6, SEAT_R);
+    include(0, 0, -HAND_R);
     return box;
   }
 
   // Aim and zoom so that every player fits between the top of the screen
-  // and your own cards. On an upright phone you look further down, at a
-  // longer table, which leaves room for players along its sides.
+  // and your own cards. On an upright phone you look further down, which
+  // uses the height of the screen.
   function aimCamera(dt) {
-    const top = H < 480 ? 30 : 96;
-    const bottom = handTop() - 8;
+    const top = H < 480 ? 24 : 92;
+    const bottom = handTop() + handCardSize().h * 0.12;
     const shape = Math.max(0, Math.min(1, (W / Math.max(1, bottom - top) - 0.7) / 0.9));
     portrait = shape < 0.35;
-    rx = 0.86 + 0.5 * shape;
-    cam.y = 2.7 - 1.45 * shape;
-    cam.z = -2.5 + 0.35 * shape;
-    const pitch = (50 - 24 * shape) * (Math.PI / 180);
+    stretch = 1.5 - 0.5 * shape + (portrait && seats.length > 5 ? 0.15 : 0);
+    const pitch = (56 - 18 * shape) * (Math.PI / 180);
     cam.sin = Math.sin(pitch);
     cam.cos = Math.cos(pitch);
 
     let box;
     let f;
-    rz = 0.95;
-    for (;;) {
+    const closest = 3.6 - 1.7 * shape; // from too close, far players get tiny
+    for (let distance = 4.5; ; distance -= 0.1) {
+      cam.y = distance * cam.sin;
+      cam.z = -distance * cam.cos;
       box = sceneBox();
       const fitWidth = (W - 16) / (box.right - box.left);
       const fitHeight = (bottom - top) / (box.bottom - box.top);
       f = Math.min(fitWidth, fitHeight);
-      if (fitHeight < fitWidth * 1.03 || rz > 1 + 2.8 * (1 - shape)) break;
-      rz += 0.08;
+      if (distance <= closest || fitHeight < fitWidth) break;
     }
     const spare = bottom - top - (box.bottom - box.top) * f;
     const target = {
       f,
       cx: W / 2 - ((box.left + box.right) / 2) * f,
-      cy: top + spare * 0.5 - box.top * f,
+      cy: top + spare * 0.7 - box.top * f,
     };
     const step = cam.f ? 1 - Math.exp(-7 * dt) : 1;
     for (const key of ["f", "cx", "cy"]) cam[key] += (target[key] - cam[key]) * step;
-
-    for (const s of seats) {
-      s.x = Math.sin(s.angle) * (rx + SEAT_GAP);
-      s.z = Math.cos(s.angle) * (rz + SEAT_GAP);
-    }
   }
-
-  // Leaning a little to the side when the mouse moves gives depth.
-  window.addEventListener("pointermove", (evt) => {
-    if (evt.pointerType === "mouse") swayTarget = (evt.clientX / window.innerWidth - 0.5) * 0.3;
-  });
 
   // ------------------------------------------------------------------
   // Your hand
@@ -180,87 +184,58 @@ const Table = (() => {
   }
 
   // ------------------------------------------------------------------
-  // Moving a card between a hand and the center of the table
+  // Pushing a card toward the pile
   // ------------------------------------------------------------------
 
-  function handAnchor() {
-    return { x: W / 2, y: handBaseY() };
-  }
+  // A move is { progress, lateral }: how much of the way from the hand to
+  // the pile is done (1 = on the pile), and how far to the left of that way.
 
-  function matCenter() {
-    return project(0, 0, 0);
-  }
-
-  function isOverMat(pos) {
-    const c = matCenter();
-    const ry = (project(0, 0, -MAT_RADIUS).y - project(0, 0, MAT_RADIUS).y) / 2;
-    const dx = (pos.x - c.x) / (MAT_RADIUS * c.k * 1.2);
-    const dy = (pos.y - c.y) / (ry * 1.25);
-    return dx * dx + dy * dy <= 1;
-  }
-
-  // Your gesture as (progress, lateral): 0..1 along the way to the center,
-  // and how far to the left of that line.
-  function encodeMove(pos) {
-    const from = handAnchor();
-    const to = matCenter();
-    const dist = Math.hypot(to.x - from.x, to.y - from.y) || 1;
-    const fx = (to.x - from.x) / dist;
-    const fy = (to.y - from.y) / dist;
-    const px = pos.x - from.x;
-    const py = pos.y - from.y;
+  // The move that puts your card under a point of your screen.
+  function toMove(pos) {
+    const { x, z } = unproject(pos);
     return {
-      progress: Math.max(0, Math.min(1, (px * fx + py * fy) / dist)),
-      lateral: ((px * fy - py * fx) * LATERAL_UNIT) / dist,
+      progress: Math.max(0, Math.min(1, 1 + z / HAND_R)),
+      lateral: Math.max(-1, Math.min(1, -x / HAND_R)) * LATERAL_UNIT,
     };
   }
 
-  // The same gesture made by someone else, from their own seat.
-  function decodeMove(seat, progress, lateral) {
-    const from = seatHand(seat);
-    const dist = Math.hypot(from.x, from.z) || 1;
-    const side = (lateral * dist) / LATERAL_UNIT;
-    const fx = -from.x / dist;
-    const fz = -from.z / dist;
+  // Where a move puts a card on the table, for a player sitting at an angle
+  // (0 = opposite you, PI = you).
+  function toTable({ progress, lateral }, angle) {
+    const out = (1 - progress) * HAND_R;
+    const left = (lateral / LATERAL_UNIT) * HAND_R;
     return {
-      x: from.x * (1 - progress) - fz * side,
-      y: 0.2 - 0.1 * progress,
-      z: from.z * (1 - progress) + fx * side,
+      x: Math.sin(angle) * out + Math.cos(angle) * left,
+      z: Math.cos(angle) * out - Math.sin(angle) * left,
     };
+  }
+
+  function isOnPile(move) {
+    const at = toTable(move, Math.PI);
+    return Math.hypot(at.x, at.z) < PILE_R;
   }
 
   // ------------------------------------------------------------------
   // Players around the table
   // ------------------------------------------------------------------
 
-  const SPREAD = [0, 0, 36, 62, 72, 82, 90, 96]; // widest angle, by number of players
-
-  function seatHand(seat) {
-    return { x: seat.x * 0.84, y: 0.13, z: seat.z * 0.84 };
-  }
+  const SPREAD = [0, 0, 40, 66, 78, 88, 98, 104]; // widest angle, by number of players
 
   function placeSeats(others) {
     const n = others.length;
     seats = others.map((player, i) => {
-      const spread = ((SPREAD[Math.min(n, 7)] + (portrait && n > 5 ? 10 : 0)) * Math.PI) / 180;
-      const t = n > 1 ? (2 * i) / (n - 1) - 1 : 0; // -1 (left) to 1 (right)
-      // On a long table, leave more room at the narrow far end.
-      const angle = Math.sign(t) * Math.abs(t) ** (portrait ? 0.78 : 1) * spread;
+      const spread = (SPREAD[Math.min(n, 7)] * Math.PI) / 180;
+      const angle = n > 1 ? -spread + (2 * spread * i) / (n - 1) : 0;
       if (!seatMemory.has(player.id)) {
         seatMemory.set(player.id, {
-          mood: null, moodUntil: 0, jump: 0, bubble: null,
-          progress: 0, lateral: 0, blinkAt: 1 + Math.random() * 4,
+          mood: null, moodUntil: 0, bubble: null, blinkAt: 1 + Math.random() * 4,
+          progress: 0, lateral: 0, empty: false, // the hand, and whether it let go of its card
         });
       }
-      return {
-        id: player.id,
-        player,
-        look: getCharacter(player.id),
-        memory: seatMemory.get(player.id),
-        angle,
-        x: 0, // set by aimCamera
-        z: 0,
-      };
+      const memory = seatMemory.get(player.id);
+      // Leans over the table while pushing.
+      const r = SEAT_R - memory.progress * 0.1;
+      return { id: player.id, player, memory, angle, x: Math.sin(angle) * r, z: Math.cos(angle) * r };
     });
   }
 
@@ -269,7 +244,6 @@ const Table = (() => {
     if (!memory) return;
     memory.mood = mood;
     memory.moodUntil = time + seconds;
-    if (mood === "yay") memory.jump = 1;
   }
 
   function setMoodForAll(mood, seconds) {
@@ -279,6 +253,26 @@ const Table = (() => {
   function say(id, text, seconds, big = false) {
     const memory = seatMemory.get(id);
     if (memory) memory.bubble = { text, until: time + seconds, born: time, big };
+  }
+
+  // Moves everyone's hand to where the server says it is, just smoothly
+  // enough to hide the rhythm of the network.
+  function moveHands(view, dt) {
+    let closest = view.dragging ? toMove(view.dragging).progress : 0;
+    for (const { player, memory } of seats) {
+      const target = player.pushing ? player : { progress: 0, lateral: 0 };
+      const step = 1 - Math.exp(-(player.pushing ? 32 : 9) * dt);
+      if (player.pushing) memory.empty = false;
+      memory.progress += (target.progress - memory.progress) * step;
+      memory.lateral += (target.lateral - memory.lateral) * step;
+      if (player.pushing) closest = Math.max(closest, memory.progress);
+    }
+    const goal = Math.max(0, (closest - 0.25) / 0.6);
+    tension += (Math.min(1, goal) - tension) * (1 - Math.exp(-4 * dt));
+  }
+
+  function isReaching(seat) {
+    return seat.player.pushing || seat.memory.progress > 0.02;
   }
 
   // ------------------------------------------------------------------
@@ -296,22 +290,23 @@ const Table = (() => {
       value,
       from,
       t: from ? 0 : 1,
-      dx: (random01(seed) - 0.5) * 0.16,
-      dz: (random01(seed + 1) - 0.5) * 0.12,
-      angle: (random01(seed + 2) - 0.5) * 0.5,
+      dx: (random01(seed) - 0.5) * 0.1,
+      dz: (random01(seed + 1) - 0.5) * 0.08,
+      angle: (random01(seed + 2) - 0.5) * 0.4,
     });
   }
 
-  function cardPlayed(value, playerId, screenPos) {
+  function cardPlayed(value, playerId, ownMove) {
     const seat = seats.find((s) => s.id === playerId);
     if (seat) {
-      const m = seat.memory;
-      pushToPile(value, { world: decodeMove(seat, m.progress, m.lateral) });
-      m.progress = m.lateral = 0;
-      m.jump = 1;
-      say(playerId, String(value), 1.6, true);
+      pushToPile(value, toTable(seat.memory, seat.angle));
+      seat.memory.empty = true;
+      say(playerId, String(value), 1.8, true);
     } else {
-      pushToPile(value, { screen: screenPos || handAnchor() });
+      const from = toTable(ownMove || { progress: 0, lateral: 0 }, Math.PI);
+      pushToPile(value, from);
+      const p = project(from.x, 0, from.z - CARD_H * 0.42);
+      ownArm = { x: p.x, y: p.y, t: 0 };
     }
   }
 
@@ -331,40 +326,41 @@ const Table = (() => {
     pile = [];
   }
 
-  // A card lying on the table, squashed by the perspective.
-  function drawFlatCard(img, x, y, z, angle, width) {
+  // Transform that lays a card image on the table, with its long side
+  // pointing at "angle".
+  function flatMatrix(x, y, z, angle) {
     const c = project(x, y, z);
-    const hw = width / 2;
-    const hh = (width * CARD_RATIO) / 2;
+    const hw = CARD_W / 2;
+    const hh = CARD_H / 2;
     const right = project(x + Math.cos(angle) * hw, y, z - Math.sin(angle) * hw);
     const down = project(x - Math.sin(angle) * hh, y, z - Math.cos(angle) * hh);
-    ctx.save();
-    ctx.transform(
+    return [
       (right.x - c.x) / (CARD_IMG_W / 2), (right.y - c.y) / (CARD_IMG_W / 2),
       (down.x - c.x) / (CARD_IMG_H / 2), (down.y - c.y) / (CARD_IMG_H / 2),
       c.x, c.y,
-    );
-    if (img) {
-      ctx.drawImage(img, -CARD_IMG_W / 2, -CARD_IMG_H / 2);
-    } else {
-      roundedRect(ctx, -CARD_IMG_W / 2, -CARD_IMG_H / 2, CARD_IMG_W, CARD_IMG_H, 40);
-      ctx.fillStyle = "rgba(20, 22, 80, 0.22)";
-      ctx.fill();
-    }
-    ctx.restore();
+    ];
   }
 
-  function drawUprightCard(img, x, y, width, angle, shadow) {
-    const h = width * CARD_RATIO;
+  function uprightMatrix(x, y, width, angle) {
+    const s = width / CARD_IMG_W;
+    const cos = Math.cos(angle) * s;
+    const sin = Math.sin(angle) * s;
+    return [cos, sin, -sin, cos, x, y];
+  }
+
+  function drawCard(img, matrix, shadow = 0) {
     ctx.save();
-    ctx.translate(x, y);
-    if (angle) ctx.rotate(angle);
     if (shadow) {
-      ctx.fillStyle = "rgba(30, 25, 80, 0.18)";
-      roundedRect(ctx, -width / 2 + shadow * 0.3, -h / 2 + shadow, width, h, width * 0.15);
+      const [a, b, c, d, e, f] = matrix;
+      ctx.save();
+      ctx.transform(a, b, c, d, e + shadow * 0.4, f + shadow);
+      roundedRect(ctx, -CARD_IMG_W / 2, -CARD_IMG_H / 2, CARD_IMG_W, CARD_IMG_H, 26);
+      ctx.fillStyle = "rgba(20, 10, 15, 0.28)";
       ctx.fill();
+      ctx.restore();
     }
-    ctx.drawImage(img, -width / 2, -h / 2, width, h);
+    ctx.transform(...matrix);
+    ctx.drawImage(img, -CARD_IMG_W / 2, -CARD_IMG_H / 2);
     ctx.restore();
   }
 
@@ -377,27 +373,17 @@ const Table = (() => {
       c.wait -= dt;
       if (c.wait <= 0) c.out += dt * 1.8;
       const slide = c.out * c.out * 4;
-      drawFlatCard(cardFaceImage(c.value), c.dx + slide * (c.dx < 0 ? -1 : 1), 0.02, c.dz + slide * 0.4, c.angle + slide, PILE_CARD_W);
+      drawCard(cardFaceImage(c.value), flatMatrix(c.dx + slide, 0.01, c.dz, c.angle), 2);
     }
     leaving = leaving.filter((c) => c.out < 1);
 
     pile.forEach((c, i) => {
-      c.t = Math.min(1, c.t + dt * 3.4);
-      const y = Math.min(i, 30) * 0.005;
+      c.t = Math.min(1, c.t + dt * 4);
       const e = easeOut(c.t);
-      const img = cardFaceImage(c.value);
-      if (c.t < 1 && c.from.screen) {
-        const to = project(c.dx, y, c.dz);
-        const { w } = handCardSize();
-        const start = c.from.screen;
-        drawUprightCard(img, start.x + (to.x - start.x) * e, start.y + (to.y - start.y) * e, w + (PILE_CARD_W * to.k - w) * e, -c.angle * e, 0);
-        return;
-      }
-      const from = (c.from && c.from.world) || { x: c.dx, z: c.dz };
+      const from = c.from || { x: c.dx, z: c.dz };
       const x = from.x + (c.dx - from.x) * e;
       const z = from.z + (c.dz - from.z) * e;
-      drawFlatCard(null, x + 0.012, 0, z - 0.02, c.angle, PILE_CARD_W);
-      drawFlatCard(img, x, y + Math.sin(c.t * Math.PI) * 0.25, z, c.angle, PILE_CARD_W);
+      drawCard(cardFaceImage(c.value), flatMatrix(x, Math.min(i, 30) * 0.004, z, c.angle * e), 3);
     });
   }
 
@@ -405,80 +391,94 @@ const Table = (() => {
   // The room and the table
   // ------------------------------------------------------------------
 
+  const ROOM = { x: 2.3, floor: -0.8, back: 2.5 };
+
   function drawRoom() {
     ctx.fillStyle = COLORS.wall;
     ctx.fillRect(-30, -30, W + 60, H + 60);
-
-    const floorY = project(0, -0.35, rz + 1.6).y;
-    const glow = Math.max(W, H) * 0.42;
-    fillCircle(ctx, W / 2 - cam.x * 60, floorY - glow * 0.25, glow, COLORS.wallLight);
-
-    ctx.fillStyle = COLORS.floor;
-    ctx.fillRect(-30, floorY, W + 60, H - floorY + 60);
-    ctx.fillStyle = COLORS.cream;
-    ctx.fillRect(-30, floorY - 7, W + 60, 9);
-
-    drawBunting();
-  }
-
-  function drawBunting() {
-    const flags = Math.max(7, Math.round(W / 85));
-    const size = Math.max(18, Math.min(34, W / 24));
-    const span = (W + 40) / flags;
-    const lineY = (x) => 4 + Math.sin(((x + 20) / (W + 40)) * Math.PI) * Math.min(46, H * 0.06);
-    ctx.strokeStyle = COLORS.cream;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    for (let x = -20; x <= W + 20; x += 20) ctx.lineTo(x, lineY(x));
-    ctx.stroke();
-    const colors = [COLORS.coral, "#18b3c7", "#ffffff", "#8f62f0", "#38b96c", "#ff8cc0"];
-    for (let i = 0; i < flags; i++) {
-      const x = -20 + (i + 0.5) * span;
-      const swing = calmMotion.matches ? 0 : Math.sin(time * 1.3 + i) * 2.5;
-      ctx.fillStyle = colors[i % colors.length];
+    const near = cam.z - 3; // behind the camera: the floor fills the screen
+    const back = project(-ROOM.x, ROOM.floor, ROOM.back);
+    const front = project(-ROOM.x, ROOM.floor, near);
+    const up = project(-ROOM.x, 6, ROOM.back);
+    const upFront = project(-ROOM.x, 6, near);
+    const mirror = (p) => ({ x: 2 * cam.cx - p.x, y: p.y });
+    const fill = (points, color) => {
+      ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.moveTo(x - size * 0.5, lineY(x - size * 0.5));
-      ctx.lineTo(x + size * 0.5, lineY(x + size * 0.5));
-      ctx.lineTo(x + swing, lineY(x) + size * 1.15);
+      for (const p of points) ctx.lineTo(p.x, p.y);
       ctx.closePath();
       ctx.fill();
-    }
+    };
+    fill([back, up, upFront, front], COLORS.wallSide);
+    fill([back, up, upFront, front].map(mirror), COLORS.wallSide);
+    fill([back, mirror(back), mirror(front), front], COLORS.floor);
+    ctx.strokeStyle = COLORS.skirting;
+    ctx.lineWidth = Math.max(3, back.k * 0.05);
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    for (const p of [front, back, mirror(back), mirror(front)]) ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+
+    discPath(TABLE_R * 1.02, ROOM.floor, 1.7);
+    ctx.fillStyle = "rgba(0, 20, 20, 0.3)";
+    ctx.fill();
   }
 
-  // "near" is the depth of the half that is on your side, and "flare" how
-  // much wider than an ellipse that half gets.
-  function discPath(radiusX, radiusZ, near, flare, y) {
+  // "near": how much longer, and a little wider, the half on your side is.
+  function discPath(radius, y, near = 1) {
     ctx.beginPath();
     for (let i = 0; i < 96; i++) {
       const a = (i / 96) * Math.PI * 2;
-      const far = Math.cos(a) > 0;
-      const wide = far ? 1 : 1 + flare * Math.cos(a) ** 2;
-      const p = project(Math.sin(a) * radiusX * wide, y, Math.cos(a) * (far ? radiusZ : near));
+      const side = Math.cos(a) < 0 ? near : 1;
+      const wide = 1 + (side - 1) * 0.5 * Math.cos(a) ** 2;
+      const p = project(Math.sin(a) * radius * wide, y, Math.cos(a) * radius * side);
       ctx.lineTo(p.x, p.y);
     }
     ctx.closePath();
   }
 
-  function drawTable(highlight) {
+  function drawTable(ready) {
     // Your side comes all the way to you, below your cards.
-    const near = -cam.z + 0.1;
-    discPath(rx + 0.02, rz + 0.02, near + 0.02, 0.9, -0.12);
+    const near = 1.7;
+    discPath(TABLE_R, -0.09, near);
     ctx.fillStyle = COLORS.tableSide;
     ctx.fill();
-    discPath(rx, rz, near, 0.9, 0);
+    discPath(TABLE_R, 0, near);
     ctx.fillStyle = COLORS.tableRim;
     ctx.fill();
-    discPath(rx - 0.09, rz - 0.09, near - 0.09, 0.9, 0);
-    ctx.fillStyle = COLORS.tableTop;
+    discPath(TABLE_R - 0.035, 0, near);
+    ctx.fillStyle = COLORS.table;
     ctx.fill();
 
-    const pulse = highlight ? 1.06 + Math.sin(time * 9) * 0.02 : 1;
-    discPath(MAT_RADIUS * pulse, MAT_RADIUS * pulse, MAT_RADIUS * pulse, 0, 0);
-    ctx.fillStyle = highlight ? COLORS.wall : COLORS.tableMat;
+    ctx.strokeStyle = COLORS.tableRing;
+    ctx.lineWidth = 2;
+    for (const r of RINGS) {
+      discPath(r, 0);
+      ctx.stroke();
+    }
+    // Lights up, on every screen, as soon as a card is close enough.
+    discPath(PILE_R, 0);
+    ctx.fillStyle = ready ? COLORS.accent : COLORS.tableRim;
     ctx.fill();
-    ctx.strokeStyle = highlight ? "#ffffff" : "rgba(255, 255, 255, 0.55)";
-    ctx.lineWidth = highlight ? 6 : 3;
-    ctx.stroke();
+  }
+
+  // The room fades around the table when a card gets close to the pile.
+  let vignette = null;
+
+  function drawVignette() {
+    if (!vignette) {
+      vignette = document.createElement("canvas");
+      vignette.width = vignette.height = 128;
+      const c = vignette.getContext("2d");
+      const shade = c.createRadialGradient(64, 68, 26, 64, 64, 88);
+      shade.addColorStop(0, "rgba(5, 20, 25, 0)");
+      shade.addColorStop(1, "rgba(5, 20, 25, 1)");
+      c.fillStyle = shade;
+      c.fillRect(0, 0, 128, 128);
+    }
+    ctx.globalAlpha = 0.22 + tension * 0.5;
+    ctx.drawImage(vignette, -30, -30, W + 60, H + 60);
+    ctx.globalAlpha = 1;
   }
 
   // ------------------------------------------------------------------
@@ -488,77 +488,87 @@ const Table = (() => {
   function poseOf(seat, view) {
     const { player, memory } = seat;
     if (!player.connected) return { ...CALM, mood: "sleep" };
-    let mood = "happy";
+    let mood = tension > 0.45 ? "intense" : "focus";
     if (time < memory.moodUntil) mood = memory.mood;
     else if (view.defeated) mood = "sad";
-    else if (player.pushing) mood = "focus";
 
-    if (time > memory.blinkAt + 0.13) memory.blinkAt = time + 2 + Math.random() * 4;
-    // Everyone watches the card that is moving, or else the pile.
+    if (time > memory.blinkAt + 0.12) memory.blinkAt = time + 2.5 + Math.random() * 5;
+    // Everyone stares at the card that is moving, or else at the pile.
     let target = { x: 0, z: 0 };
-    const mover = seats.find((s) => s.player.pushing && s !== seat);
-    if (mover) target = decodeMove(mover, mover.memory.progress, mover.memory.lateral);
+    const mover = seats.find((s) => s.player.pushing);
+    if (mover) target = toTable(mover.memory, mover.angle);
+    else if (view.dragging) target = toTable(toMove(view.dragging), Math.PI);
     return {
       mood,
-      blink: time > memory.blinkAt,
+      blink: tension < 0.45 && time > memory.blinkAt, // nobody blinks now
       gazeX: Math.max(-1, Math.min(1, (target.x - seat.x) * 0.9)),
-      gazeY: 0.55,
+      gazeY: Math.max(0.3, Math.min(1, 0.9 - target.z * 0.5)),
+      sweat: tension > 0.55 ? ((time * 0.45 + seat.id * 0.37) % 1) : 0,
     };
   }
 
-  function drawPlayer(seat, view, dt) {
-    const { memory } = seat;
-    memory.jump = Math.max(0, memory.jump - dt * 1.8);
-    const hop = calmMotion.matches ? 0 : Math.abs(Math.sin(memory.jump * Math.PI * 2)) * 0.09 * memory.jump;
-    const breath = calmMotion.matches ? 0 : Math.sin(time * 1.8 + seat.id * 1.7) * 0.008;
-    const p = project(seat.x, HEAD_Y + hop + breath, seat.z);
+  function drawPlayer(seat, view) {
+    const { player, memory } = seat;
+    const still = calmMotion.matches;
+    const breath = still ? 0 : Math.sin(time * (1.5 + tension * 3) + seat.id * 1.7) * 0.006;
+    const tremble = still || !player.connected ? 0 : Math.sin(time * 47 + seat.id) * 0.006 * Math.max(0, tension - 0.6);
+    const p = project(seat.x + tremble, HEAD_Y + breath - memory.progress * 0.05, seat.z);
     const size = HEAD * p.k;
     ctx.save();
     ctx.translate(p.x, p.y);
     ctx.scale(size, size);
     // Back of the chair.
-    ctx.fillStyle = COLORS.tableSide;
-    roundedRect(ctx, -1.22, 0.1, 2.44, 3.6, 0.5);
+    roundedRect(ctx, -1.35, 0.75, 2.7, 4, 0.3);
+    ctx.fillStyle = COLORS.skirting;
     ctx.fill();
-    ctx.fillStyle = COLORS.cream;
-    roundedRect(ctx, -1.22, 0, 2.44, 3.6, 0.5);
-    ctx.fill();
-    if (!seat.player.connected) ctx.globalAlpha = 0.75;
-    drawCharacter(ctx, seat.look, poseOf(seat, view));
+    if (!player.connected) ctx.globalAlpha = 0.6;
+    drawBody(ctx, player.animal);
+    drawHead(ctx, player.animal, poseOf(seat, view));
     ctx.restore();
-
-    if (!seat.player.connected) {
-      ctx.fillStyle = COLORS.ink;
-      ctx.textAlign = "left";
-      ctx.font = `700 ${Math.max(20, size * 0.7)}px ${FONT}`;
-      ctx.fillText("Zzz", p.x + size * 0.8, p.y - size * 0.8 + Math.sin(time * 2) * 3);
-    }
   }
 
   // The cards a player holds at the edge of the table, faces hidden until
   // a lost game reveals them.
   function drawPlayerCards(seat, view) {
-    const { player } = seat;
-    const at = seatHand(seat);
-    const p = project(at.x, at.y, at.z);
-    const width = 0.17 * p.k;
+    const { player, memory } = seat;
+    const reaching = isReaching(seat);
+    const at = { x: Math.sin(seat.angle) * 1.02, z: Math.cos(seat.angle) * 1.02 };
+    const p = project(at.x, 0.12, at.z);
+    const width = 0.15 * p.k;
+    const x0 = p.x - width * 0.35;
     const revealed = view.revealed.get(player.id);
-    const count = revealed ? revealed.length : player.cards_left - (player.pushing ? 1 : 0);
-    const spread = Math.min(width * 0.5, (width * 2) / Math.max(1, count - 1));
+    const count = revealed ? revealed.length : player.cards_left - (reaching && !memory.empty ? 1 : 0);
+    const spread = Math.min(width * 0.42, (width * 1.7) / Math.max(1, count - 1));
     for (let i = 0; i < count; i++) {
       const offset = i - (count - 1) / 2;
-      const tilt = (offset / Math.max(count, 3)) * 0.6;
-      drawUprightCard(
+      const tilt = (offset / Math.max(count, 3)) * 0.7;
+      drawCard(
         revealed ? cardFaceImage(revealed[i]) : cardBackImage(),
-        p.x + offset * spread, p.y + Math.abs(tilt) * width * 0.45, width, tilt, 0,
+        uprightMatrix(x0 + offset * spread, p.y + Math.abs(tilt) * width * 0.45, width, tilt),
       );
     }
-    const paw = 0.055 * p.k;
-    const reach = (Math.max(0, count - 1) / 2) * spread + width * 0.42;
-    const color = seat.look.kind === "panda" ? seat.look.dark : seat.look.color;
-    for (const s of [-1, 1]) {
-      fillEllipse(ctx, p.x + s * reach, p.y + width * 0.42, paw, paw * 0.85, 0, color);
+    const look = animalLook(player.animal);
+    const paw = 0.05 * p.k;
+    const reach = (Math.max(0, count - 1) / 2) * spread + width * 0.4;
+    const color = look.dark && player.animal !== "tiger" ? look.dark : look.fur;
+    for (const s of reaching ? [-1] : [-1, 1]) {
+      fillEllipse(ctx, x0 + s * reach, p.y + width * 0.5, paw, paw * 0.8, 0, color);
     }
+  }
+
+  // The arm that reaches over the table, with its card.
+  function drawReach(seat) {
+    if (!isReaching(seat)) return;
+    const { memory, angle, player } = seat;
+    const at = toTable(memory, angle);
+    if (!memory.empty) drawCard(cardBackImage(), flatMatrix(at.x, 0, at.z, angle + Math.PI), 4);
+    // The hand holds the edge of the card that is on its player's side.
+    const hold = CARD_H * 0.46;
+    const hand = project(at.x + Math.sin(angle) * hold, 0.02, at.z + Math.cos(angle) * hold);
+    const shoulder = project(
+      seat.x + 0.17 * Math.cos(angle), 0.24, seat.z - 0.17 * Math.sin(angle),
+    );
+    drawArm(ctx, player.animal, shoulder, hand, 0.05 * hand.k, 0.13 * shoulder.k, 0.115 * hand.k);
   }
 
   function fitText(text, maxWidth) {
@@ -574,18 +584,20 @@ const Table = (() => {
 
   // Name and number of cards left, on a label in front of each player.
   function drawNameTags() {
-    const size = nameTagSize();
-    const height = size * 1.55;
     const room = seats.length > 4 && portrait ? W * 0.16 : Math.min(170, W * 0.3);
+    // Many players on a phone: labels go up on their chest, where they
+    // don't hide a neighbor.
     const crowded = seats.length > 5 && portrait;
+    const r = crowded ? 1.13 : HAND_R;
+    const size = crowded ? 15 : nameTagSize();
+    const height = size * 1.55;
     ctx.font = `600 ${size}px ${FONT}`;
     const tags = seats.map((seat) => {
-      const at = seatHand(seat);
-      const p = project(at.x, 0, at.z);
+      const p = project(Math.sin(seat.angle) * r, crowded ? 0.08 : 0, Math.cos(seat.angle) * r);
       const shame = seat.player.shame > 0 ? ` 🙈${seat.player.shame}` : "";
       const label = fitText(seat.player.name, room) + shame;
       const width = ctx.measureText(label).width + height * 0.95 + size * 0.95;
-      return { seat, label, width, x: p.x - width / 2, y: p.y + size * (crowded ? -0.4 : 0.35) };
+      return { seat, label, width, x: p.x - width / 2, y: p.y + size * (crowded ? -1.4 : 0.35) };
     });
     // Players sit from left to right: push overlapping labels apart.
     for (let pass = 0; pass < 12; pass++) {
@@ -608,17 +620,16 @@ const Table = (() => {
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
     ctx.font = `600 ${size}px ${FONT}`;
-    ctx.fillStyle = "rgba(20, 22, 80, 0.25)";
-    roundedRect(ctx, x, y + 4, width, height, height / 2);
-    ctx.fill();
-    ctx.fillStyle = "#ffffff";
-    roundedRect(ctx, x, y, width, height, height / 2);
+    ctx.fillStyle = COLORS.paper;
+    roundedRect(ctx, x, y, width, height, 7);
     ctx.fill();
     ctx.fillStyle = COLORS.ink;
     ctx.fillText(label, x + size * 0.55, y + height / 2 + 1);
 
     const bx = x + width - badge / 2 - 3;
-    fillCircle(ctx, bx, y + height / 2, badge / 2 - 2, seat.look.dark);
+    roundedRect(ctx, bx - badge / 2 + 3, y + 4, badge - 6, height - 8, 5);
+    ctx.fillStyle = COLORS.ink;
+    ctx.fill();
     ctx.fillStyle = "#ffffff";
     ctx.textAlign = "center";
     ctx.font = `700 ${size * 0.92}px ${FONT}`;
@@ -649,7 +660,7 @@ const Table = (() => {
     const p = project(seat.x, HEAD_Y, seat.z);
     const head = HEAD * p.k;
     const size = bubble.big ? nameTagSize() * 1.7 : nameTagSize();
-    ctx.font = `${bubble.big ? 700 : 500} ${size}px ${FONT}`;
+    ctx.font = `${bubble.big ? 800 : 600} ${size}px ${FONT}`;
     const lines = wrapText(bubble.text, Math.min(260, W * 0.5));
     const width = Math.max(...lines.map((l) => ctx.measureText(l).width)) + size * 1.1;
     const height = lines.length * size * 1.15 + size * 0.6;
@@ -673,7 +684,7 @@ const Table = (() => {
     ctx.translate(tipX, tipY);
     ctx.scale(pop, pop);
     ctx.translate(-tipX, -tipY);
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = COLORS.paper;
     ctx.beginPath();
     ctx.moveTo(tipX, tipY);
     if (beside) {
@@ -685,27 +696,15 @@ const Table = (() => {
       ctx.lineTo(Math.min(x + width - 14, tipX + 13), y + height - 2);
     }
     ctx.fill();
-    roundedRect(ctx, x, y, width, height, size * 0.7);
+    roundedRect(ctx, x, y, width, height, 10);
     ctx.fill();
-    ctx.fillStyle = bubble.big ? cardColor(Number(bubble.text)) : COLORS.ink;
+    ctx.fillStyle = COLORS.ink;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     lines.forEach((line, i) => {
       ctx.fillText(line, x + width / 2, y + size * 0.9 + i * size * 1.15);
     });
     ctx.restore();
-  }
-
-  function drawMovingCard(seat, dt) {
-    const { player, memory } = seat;
-    // Smooths out the network's rhythm.
-    const step = 1 - Math.exp(-18 * dt);
-    memory.progress += ((player.pushing ? player.progress : 0) - memory.progress) * step;
-    memory.lateral += ((player.pushing ? player.lateral || 0 : 0) - memory.lateral) * step;
-    if (!player.pushing) return;
-    const at = decodeMove(seat, memory.progress, memory.lateral);
-    drawFlatCard(null, at.x, 0, at.z - 0.03, 0, 0.26);
-    drawFlatCard(cardBackImage(), at.x, at.y, at.z, 0, 0.26);
   }
 
   // ------------------------------------------------------------------
@@ -715,124 +714,115 @@ const Table = (() => {
   function drawOwnHand(view, dt) {
     const { w, h } = handCardSize();
     const step = 1 - Math.exp(-13 * dt);
-    for (const c of view.hand) {
-      if (c === view.dragging || c.playedAt) continue;
+    const held = view.hand.filter((c) => c !== view.dragging && !c.playedAt);
+    for (const c of held) {
       if (c.x === null) Object.assign(c, matCenter()); // dealt from the table
       const lift = c === view.hovered ? h * 0.16 : 0;
       c.x += (c.tx - c.x) * step;
       c.y += (c.ty - lift - c.y) * step;
       c.angle += (c.tangle - c.angle) * step;
-      drawUprightCard(cardFaceImage(c.value), c.x, c.y, w, c.angle, 5);
+      drawCard(cardFaceImage(c.value), uprightMatrix(c.x, c.y, w, c.angle), 4);
     }
     if (!view.hand.length) return;
 
-    // Your own paws, holding the fan.
-    const xs = view.hand.filter((c) => c !== view.dragging && !c.playedAt).map((c) => c.tx);
-    const left = xs.length ? Math.min(...xs) : W / 2;
-    const right = xs.length ? Math.max(...xs) : W / 2;
-    const look = getCharacter(view.myId);
-    const color = look.kind === "panda" ? look.dark : look.color;
-    for (const [s, x] of [[-1, left - w * 0.5], [1, right + w * 0.5]]) {
+    // Your own hands, holding the fan.
+    const xs = held.map((c) => c.tx);
+    const look = animalLook(view.animal);
+    const color = look.dark && view.animal !== "tiger" ? look.dark : look.fur;
+    const pushing = view.dragging || view.hand.some((c) => c.playedAt) || ownArm;
+    for (const s of pushing ? [-1] : [-1, 1]) {
+      if (!held.length) break;
+      const x = s < 0 ? Math.min(...xs) - w * 0.5 : Math.max(...xs) + w * 0.5;
       ctx.save();
       ctx.translate(x, H - h * 0.05);
       ctx.rotate(s * -0.35);
-      fillEllipse(ctx, 0, h * 0.18, w * 0.26, h * 0.34, 0, color);
-      for (const i of [-1, 0, 1]) fillEllipse(ctx, i * w * 0.15, -h * 0.1 + Math.abs(i) * h * 0.03, w * 0.1, h * 0.09, 0, color);
+      roundedRect(ctx, -w * 0.3, h * 0.12, w * 0.6, h * 0.5, w * 0.1);
+      ctx.fillStyle = look.sweater;
+      ctx.fill();
+      fillEllipse(ctx, 0, h * 0.08, w * 0.24, h * 0.2, 0, color);
+      for (const i of [-1, 0, 1]) {
+        roundedRect(ctx, i * w * 0.15 - w * 0.075, -h * 0.17 + Math.abs(i) * h * 0.03, w * 0.15, h * 0.24, w * 0.075);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.25)";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
       ctx.restore();
     }
   }
 
-  function drawDraggedCard(view) {
+  // The card you are pushing. It lies down as soon as it leaves your hand:
+  // from there on it is drawn exactly where the others see it.
+  function drawOwnPush(view, dt) {
+    const { w, h } = handCardSize();
+    const shoulder = { x: Math.min(W + 10, W / 2 + w * 2.2), y: H + h * 0.35 };
     const card = view.dragging || view.hand.find((c) => c.playedAt);
-    if (!card) return;
-    // Gets smaller on its way to the table, as it moves away from you.
-    const { w } = handCardSize();
-    const { progress } = encodeMove(card);
-    const tableW = PILE_CARD_W * matCenter().k;
-    drawUprightCard(cardFaceImage(card.value), card.x, card.y, w + (tableW - w) * progress * 0.8, card.angle, 14);
-  }
-
-  // ------------------------------------------------------------------
-  // Effects
-  // ------------------------------------------------------------------
-
-  function throwConfetti(amount) {
-    if (calmMotion.matches) return;
-    for (let i = 0; i < amount; i++) {
-      confetti.push({
-        x: W * Math.random(), y: -20 - Math.random() * H * 0.4,
-        vx: (Math.random() - 0.5) * 90, vy: 170 + Math.random() * 200,
-        spin: Math.random() * 6, color: CARD_COLORS[i % CARD_COLORS.length],
-        size: 8 + Math.random() * 9,
-      });
+    if (card) {
+      const move = card.move || toMove(card);
+      const at = toTable(move, Math.PI);
+      const flat = flatMatrix(at.x, 0, at.z, 0);
+      const upright = uprightMatrix(card.x, card.y, w, 0);
+      const t = Math.min(1, move.progress / 0.08);
+      const matrix = upright.map((v, i) => v + (flat[i] - v) * t);
+      drawCard(cardFaceImage(card.value), matrix, 4 + (1 - t) * 8);
+      const hand = {
+        x: matrix[4] + matrix[2] * CARD_IMG_H * 0.46,
+        y: matrix[5] + matrix[3] * CARD_IMG_H * 0.46,
+      };
+      drawArm(ctx, view.animal, shoulder, hand, -w * 0.25, w * 0.85, matrix[0] * CARD_IMG_W * 0.4);
+    } else if (ownArm) {
+      ownArm.t += dt * 3;
+      if (ownArm.t >= 1) {
+        ownArm = null;
+        return;
+      }
+      const e = ownArm.t * ownArm.t;
+      const hand = { x: ownArm.x + (shoulder.x - ownArm.x) * e, y: ownArm.y + (H + h * 0.2 - ownArm.y) * e };
+      drawArm(ctx, view.animal, shoulder, hand, -w * 0.25, w * 0.85, w * 0.36);
     }
   }
 
-  function drawConfetti(dt) {
-    for (const p of confetti) {
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.spin += dt * 5;
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.spin);
-      ctx.scale(1, Math.cos(p.spin * 1.7));
-      ctx.fillStyle = p.color;
-      ctx.fillRect(-p.size / 2, -p.size / 3, p.size, p.size * 0.66);
-      ctx.restore();
-    }
-    confetti = confetti.filter((p) => p.y < H + 20);
+  function matCenter() {
+    const { x, y } = project(0, 0, 0);
+    return { x, y };
   }
 
-  function floatText(text, color) {
-    if (H < 480) return; // no free space between the pile and your cards
-    floats.push({ text, color, t: 0 });
-  }
+  // ------------------------------------------------------------------
+  // Texts
+  // ------------------------------------------------------------------
 
-  function outlinedText(text, x, y, size, color) {
-    ctx.font = `700 ${size}px ${FONT}`;
+  function drawBigText(dt) {
+    if (!bigText) return;
+    bigText.t += dt;
+    const c = matCenter();
+    const pop = calmMotion.matches ? 1 : 1 + Math.max(0, 0.18 - bigText.t) * 2.4;
+    const size = Math.min(200, W * 0.38, H * 0.3) * pop;
+    ctx.font = `800 ${size}px ${FONT}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.lineJoin = "round";
-    ctx.lineWidth = size * 0.2;
-    ctx.strokeStyle = "#ffffff";
-    ctx.strokeText(text, x, y);
-    ctx.fillStyle = color;
-    ctx.fillText(text, x, y);
+    ctx.lineWidth = size * 0.14;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.strokeText(bigText.text, W / 2, c.y);
+    ctx.fillStyle = COLORS.paper;
+    ctx.fillText(bigText.text, W / 2, c.y);
+    if (bigText.t > bigText.seconds) bigText = null;
   }
 
-  function drawTexts(dt) {
-    const c = matCenter();
-    const below = Math.min(handTop() - 24, project(0, 0, -MAT_RADIUS).y + 60);
-    for (const f of floats) {
-      f.t += dt / 1.3;
-      ctx.globalAlpha = Math.max(0, Math.min(1, (1 - f.t) * 3));
-      outlinedText(f.text, W / 2, below - easeOut(Math.min(1, f.t)) * 30, Math.min(58, W * 0.11), f.color);
-      ctx.globalAlpha = 1;
-    }
-    floats = floats.filter((f) => f.t < 1);
-
-    if (bigText) {
-      bigText.t += dt;
-      const pop = calmMotion.matches ? 1 : 1 + Math.max(0, 0.25 - bigText.t) * 2.4;
-      outlinedText(bigText.text, W / 2, c.y, Math.min(190, W * 0.36, H * 0.3) * pop, bigText.color);
-      if (bigText.t > bigText.seconds) bigText = null;
-    }
-  }
-
-  function showBigText(text, seconds, color) {
-    bigText = { text, seconds, color, t: 0 };
+  function showBigText(text, seconds) {
+    bigText = { text, seconds, t: 0 };
   }
 
   function drawHint(text) {
-    const size = Math.max(20, Math.min(28, W * 0.055));
-    ctx.font = `600 ${size}px ${FONT}`;
+    const size = Math.max(19, Math.min(28, W * 0.05));
+    ctx.font = `700 ${size}px ${FONT}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    const width = ctx.measureText(text).width + size * 1.6;
-    const y = handTop() - size * 1.2 + (calmMotion.matches ? 0 : Math.sin(time * 4) * 4);
-    ctx.fillStyle = COLORS.wall;
-    roundedRect(ctx, (W - width) / 2, y - size, width, size * 2, size);
+    const width = ctx.measureText(text).width + size * 1.4;
+    const y = handTop() - size * 1.3;
+    ctx.fillStyle = COLORS.accent;
+    roundedRect(ctx, (W - width) / 2, y - size * 0.9, width, size * 1.8, 10);
     ctx.fill();
     ctx.fillStyle = COLORS.ink;
     ctx.fillText(text, W / 2, y + 1);
@@ -864,30 +854,41 @@ const Table = (() => {
     time += dt;
     placeSeats(view.others);
     aimCamera(dt);
-    const idle = calmMotion.matches ? 0 : Math.sin(time * 0.5) * 0.02;
-    swayX += ((calmMotion.matches ? 0 : swayTarget) - swayX) * Math.min(1, dt * 4);
-    cam.x = swayX + idle;
+    moveHands(view, dt);
 
     ctx.save();
     if (shake > 0) {
       shake = Math.max(0, shake - dt * 2);
-      if (!calmMotion.matches) ctx.translate(Math.sin(time * 70) * 12 * shake, Math.cos(time * 57) * 8 * shake);
+      if (!calmMotion.matches) ctx.translate(Math.sin(time * 70) * 10 * shake, Math.cos(time * 57) * 7 * shake);
     }
     const farFirst = [...seats].sort((a, b) => b.z - a.z);
+    const ready = (view.dragging && isOnPile(toMove(view.dragging)))
+      || seats.some((s) => s.player.pushing && isOnPile(s.memory));
     drawRoom();
-    for (const s of farFirst) drawPlayer(s, view, dt);
-    drawTable(view.dragging && isOverMat(view.dragging));
+    for (const s of farFirst) drawPlayer(s, view);
+    drawTable(ready);
+    drawVignette();
     for (const s of farFirst) drawPlayerCards(s, view);
-    drawPile(dt);
     drawNameTags();
-    for (const s of farFirst) drawMovingCard(s, dt);
+    drawPile(dt);
+    for (const s of farFirst) drawReach(s);
     if (view.hint) drawHint(view.hint);
     drawOwnHand(view, dt);
-    drawDraggedCard(view);
+    drawOwnPush(view, dt);
     for (const s of farFirst) drawBubble(s);
-    drawTexts(dt);
-    drawConfetti(dt);
+    drawBigText(dt);
     ctx.restore();
+  }
+
+  // Where the pushed cards are drawn, by player: distance to the pile and
+  // position seen from that player's seat. For checks between two screens.
+  function pushedCards(view) {
+    const own = view.dragging ? [[view.myId, toMove(view.dragging)]] : [];
+    const others = seats.filter((s) => s.player.pushing).map((s) => [s.id, s.memory]);
+    return Object.fromEntries([...own, ...others].map(([id, { progress, lateral }]) => {
+      const at = toTable({ progress, lateral }, 0);
+      return [id, { progress, lateral, distance: Math.hypot(at.x, at.z) }];
+    }));
   }
 
   return {
@@ -896,20 +897,17 @@ const Table = (() => {
     render,
     handSlots,
     cardAt,
-    handAnchor,
     matCenter,
     handCardSize,
-    isOverMat,
-    encodeMove,
+    toMove,
+    isOnPile,
     cardPlayed,
     syncPile,
     clearPile,
-    setMood,
     setMoodForAll,
     say,
-    floatText,
     showBigText,
-    throwConfetti,
+    pushedCards,
     shake: () => (shake = 1),
   };
 })();

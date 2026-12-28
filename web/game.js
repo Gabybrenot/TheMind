@@ -1,7 +1,6 @@
 "use strict";
 
-const PUSH_SEND_EPSILON = 0.003;
-const PUSH_SEND_EPSILON_LATERAL = 1.5;
+const MOVE_SEND_MS = 30; // the hand's position is sent about 30 times a second
 const PLAY_ANSWER_MS = 1200; // after that, an unanswered card goes back to the hand
 
 const overlayJoin = document.getElementById("overlay-join");
@@ -23,6 +22,7 @@ const shareQr = document.getElementById("share-qr");
 const shareNote = document.getElementById("share-note");
 
 const playerList = document.getElementById("player-list");
+const animalPicker = document.getElementById("animal-picker");
 const settingLives = document.getElementById("setting-lives");
 const settingLevel = document.getElementById("setting-level");
 const startButton = document.getElementById("start-button");
@@ -85,7 +85,7 @@ function startCountdown(seconds) {
       clearInterval(countdownTimer);
       return;
     }
-    Table.showBigText(String(left), 0.95, CARD_COLORS[(left * 3) % CARD_COLORS.length]);
+    Table.showBigText(String(left), 0.95);
     left -= 1;
   };
   tick();
@@ -95,7 +95,7 @@ function startCountdown(seconds) {
 let draggingCard = null;
 let hoveredCard = null;
 let lastSentMove = null;
-let pendingMove = null;
+let lastSentAt = 0;
 
 // --------------------------------------------------------------------
 // Networking
@@ -145,6 +145,7 @@ function connect() {
       type: "join",
       room,
       name: nameInput.value.trim() || "Player",
+      animal: localStorage.getItem("mindze-animal"),
       // This tab's seat, or else the one another tab of this browser left.
       token: sessionStorage.getItem(seatKey),
       previous: localStorage.getItem(seatKey),
@@ -277,7 +278,6 @@ function handleMessage(msg) {
 
     case "state":
       state.players = msg.players;
-      assignCharacters(state.players);
       state.level = msg.level;
       state.lives = msg.lives;
       state.pile = msg.pile;
@@ -293,13 +293,19 @@ function handleMessage(msg) {
       }
       break;
 
+    case "move": {
+      const mover = state.players.find((p) => p.id === msg.id);
+      if (mover) Object.assign(mover, { pushing: msg.pushing, progress: msg.progress, lateral: msg.lateral });
+      break;
+    }
+
     case "level_countdown":
       onLevelCountdown(msg);
       break;
 
     case "level_go":
       state.locked = false;
-      Table.showBigText("Go!", 0.7, "#2a9d4e");
+      Table.showBigText("Go", 0.7);
       break;
 
     case "hand":
@@ -331,9 +337,8 @@ function handleMessage(msg) {
   }
 }
 
-function playerName(id) {
-  const player = state.players.find((p) => p.id === id);
-  return player ? player.name : "Someone";
+function findPlayer(id) {
+  return state.players.find((p) => p.id === id) || { name: "Someone", animal: "cat" };
 }
 
 function onLevelCountdown(msg) {
@@ -353,33 +358,31 @@ function onLevelCountdown(msg) {
     // The mistake also ended the level: keep saying what happened.
     bannerSub.textContent += ` Next: level ${msg.level}.`;
   } else if (cleared) {
-    showBanner({ title: `Level ${msg.level - 1} cleared!`, sub: `Now level ${msg.level}`, tone: "good", seconds: 2.4 });
-    Table.setMoodForAll("yay", 2.5);
-    Table.throwConfetti(90);
+    showBanner({ title: `Level ${msg.level - 1} cleared`, sub: `Stay focused. Level ${msg.level}.`, tone: "good", seconds: 2.4 });
+    Table.setMoodForAll("proud", 1.6);
   } else {
-    showBanner({ title: `Level ${msg.level}`, sub: "Look at your cards...", seconds: 2.4 });
+    showBanner({ title: `Level ${msg.level}`, sub: "Nobody breathes.", seconds: 2.4 });
   }
   startCountdown(msg.seconds);
 }
 
-const PRAISE = ["Nice!", "Great!", "Yes!", "Wow!", "Super!"];
 let mistakeAt = -Infinity;
 
 function onPlayResult(msg) {
   state.hintVisible = false;
   const mine = msg.player === state.myId;
   const card = mine && state.hand.find((c) => c.value === msg.value);
-  Table.cardPlayed(msg.value, msg.player, card && { x: card.x, y: card.y });
+  Table.cardPlayed(msg.value, msg.player, card && card.move);
   if (!msg.mistake) {
-    Table.floatText(PRAISE[msg.value % PRAISE.length], cardColor(msg.value));
+    Table.setMoodForAll("relief", 0.8);
     return;
   }
   mistakeAt = performance.now();
   Table.shake();
   Table.setMoodForAll("shock", 2.5);
   showBanner({
-    title: "Oops, too early!",
-    sub: `${mine ? "You" : playerName(msg.player)} played ${msg.value}, but someone had lower:`,
+    title: "Too early.",
+    sub: `${mine ? "You" : findPlayer(msg.player).name} played ${msg.value}, but someone had lower:`,
     cards: msg.revealed,
     tone: "bad",
     seconds: 3.4,
@@ -389,7 +392,6 @@ function onPlayResult(msg) {
 function miniCard(value) {
   const el = document.createElement("span");
   el.className = "mini-card";
-  el.style.background = cardColor(value);
   el.textContent = value;
   return el;
 }
@@ -398,7 +400,7 @@ function portrait(id, mood) {
   const img = document.createElement("img");
   img.className = "portrait";
   img.alt = "";
-  img.src = portraitUrl(getCharacter(id), mood);
+  img.src = portraitUrl(findPlayer(id).animal, mood);
   return img;
 }
 
@@ -542,15 +544,12 @@ function setPhase(phase) {
   if (phase === "game_over") {
     const won = state.gameOverWon;
     overlayGameOver.classList.toggle("won", won);
-    gameoverTitle.textContent = won ? "You won!" : "Game over!";
+    gameoverTitle.textContent = won ? "One single mind." : "Out of sync.";
     gameoverSub.textContent = won
-      ? `All levels completed, up to level ${state.gameOverLevel}!`
-      : `You reached level ${state.gameOverLevel}. One more try?`;
-    gameoverCharacters.replaceChildren(...state.players.map((p) => portrait(p.id, won ? "yay" : "sad")));
-    if (won) {
-      Table.setMoodForAll("yay", 60);
-      Table.throwConfetti(220);
-    }
+      ? `Every level completed, up to level ${state.gameOverLevel}.`
+      : `You reached level ${state.gameOverLevel}. Again. Seriously, this time.`;
+    gameoverCharacters.replaceChildren(...state.players.map((p) => portrait(p.id, won ? "proud" : "sad")));
+    if (won) Table.setMoodForAll("proud", 60);
   }
 }
 
@@ -560,10 +559,11 @@ function updateLobby() {
     const li = document.createElement("li");
     const shameTag = p.shame > 0 ? ` \u{1F648}${p.shame}` : "";
     const label = p.name + (p.id === state.myId ? " (you)" : "") + shameTag + (p.connected ? "" : " (away)");
-    li.append(portrait(p.id, p.connected ? "happy" : "sleep"), label);
+    li.append(portrait(p.id, p.connected ? "focus" : "sleep"), label);
     li.classList.toggle("away", !p.connected);
     playerList.appendChild(li);
   }
+  updateAnimalPicker();
   if (document.activeElement !== settingLives) settingLives.value = state.settings.starting_lives;
   if (document.activeElement !== settingLevel) settingLevel.value = state.settings.starting_level;
 
@@ -573,6 +573,32 @@ function updateLobby() {
   startButton.textContent = enoughPlayers
     ? `Start (${present} players)`
     : "Waiting for a 2nd player...";
+}
+
+const animalButtons = new Map();
+for (const [key, { name }] of Object.entries(ANIMALS)) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.title = name;
+  const img = document.createElement("img");
+  img.alt = name;
+  img.src = portraitUrl(key);
+  button.append(img);
+  button.addEventListener("click", () => {
+    localStorage.setItem("mindze-animal", key);
+    send({ type: "animal", animal: key });
+  });
+  animalPicker.append(button);
+  animalButtons.set(key, button);
+}
+
+function updateAnimalPicker() {
+  for (const [key, button] of animalButtons) {
+    const owner = state.players.find((p) => p.animal === key);
+    const mine = Boolean(owner) && owner.id === state.myId;
+    button.disabled = Boolean(owner) && !mine;
+    button.setAttribute("aria-pressed", mine);
+  }
 }
 
 // --------------------------------------------------------------------
@@ -594,7 +620,7 @@ const shareLabel = useShareSheet ? "Send the link" : "Copy the link";
 async function shareRoom() {
   if (useShareSheet) {
     try {
-      await navigator.share({ title: "The Mind", text: "Join my game of The Mind!", url: roomLink });
+      await navigator.share({ title: "MINDZE", text: "Join my game of MINDZE!", url: roomLink });
     } catch (err) {
       // share sheet closed without sending
     }
@@ -727,8 +753,8 @@ Table.canvas.addEventListener("pointerdown", (evt) => {
   draggingCard = card;
   hoveredCard = null;
   card.angle = 0;
+  card.move = null;
   lastSentMove = null;
-  pendingMove = null;
   Table.canvas.setPointerCapture(evt.pointerId);
   layoutHand();
 });
@@ -742,20 +768,20 @@ Table.canvas.addEventListener("pointermove", (evt) => {
     }
     return;
   }
-  draggingCard.angle = Math.max(-0.25, Math.min(0.25, (pos.x - draggingCard.x) * 0.02));
   draggingCard.x = pos.x;
   // Keep the card visible above the finger.
   draggingCard.y = pos.y - (evt.pointerType === "touch" ? Table.handCardSize().h * 0.35 : 0);
-  pendingMove = Table.encodeMove(draggingCard);
 });
 
 function endDrag(play) {
   if (!draggingCard) return;
   const card = draggingCard;
+  const move = Table.toMove(card);
   draggingCard = null;
-  pendingMove = null;
-  if (play && Table.isOverMat(card)) {
+  if (play && Table.isOnPile(move)) {
+    card.move = move;
     card.playedAt = performance.now();
+    send({ type: "push", ...move }); // the others see it leave from the right place
     send({ type: "play", value: card.value });
   } else {
     send({ type: "release" });
@@ -766,17 +792,13 @@ function endDrag(play) {
 Table.canvas.addEventListener("pointerup", () => endDrag(true));
 Table.canvas.addEventListener("pointercancel", () => endDrag(false));
 
-function sendMove() {
-  if (!pendingMove) return;
-  if (
-    lastSentMove &&
-    Math.abs(pendingMove.progress - lastSentMove.progress) <= PUSH_SEND_EPSILON &&
-    Math.abs(pendingMove.lateral - lastSentMove.lateral) <= PUSH_SEND_EPSILON_LATERAL
-  ) {
-    return;
-  }
-  send({ type: "push", ...pendingMove });
-  lastSentMove = pendingMove;
+function sendMove(now) {
+  if (!draggingCard || now - lastSentAt < MOVE_SEND_MS) return;
+  const move = Table.toMove(draggingCard);
+  if (lastSentMove && move.progress === lastSentMove.progress && move.lateral === lastSentMove.lateral) return;
+  send({ type: "push", ...move });
+  lastSentMove = move;
+  lastSentAt = now;
 }
 
 // --------------------------------------------------------------------
@@ -784,6 +806,7 @@ function sendMove() {
 // --------------------------------------------------------------------
 
 let lastFrameTime = performance.now();
+let tableView = null;
 
 function frame(now) {
   requestAnimationFrame(frame);
@@ -791,7 +814,7 @@ function frame(now) {
   lastFrameTime = now;
   if (state.phase !== "playing" && state.phase !== "game_over") return;
 
-  sendMove();
+  sendMove(now);
   updateHud();
   if (Table.resize()) layoutHand();
   for (const c of state.hand) {
@@ -801,35 +824,40 @@ function frame(now) {
   // Players in the order they sit, starting from your left.
   const me = state.players.findIndex((p) => p.id === state.myId);
   const others = [...state.players.slice(me + 1), ...state.players.slice(0, Math.max(0, me))];
-  Table.render({
+  tableView = {
     others,
     myId: state.myId,
+    animal: findPlayer(state.myId).animal,
     hand: state.hand,
     dragging: draggingCard,
     hovered: hoveredCard,
     revealed: new Map(state.defeatReveal ? state.defeatReveal.hands.map((h) => [h.id, h.hand]) : []),
     defeated: Boolean(state.defeatReveal),
-    hint: state.hintVisible && !state.locked && !draggingCard ? "Drag a card to the middle" : "",
-  }, dt);
+    hint: state.hintVisible && !state.locked && !draggingCard ? "Push a card toward the middle" : "",
+  };
+  Table.render(tableView, dt);
 }
 
 requestAnimationFrame(frame);
 
 // Cards drawn before the font arrives would keep the wrong one.
-document.fonts.load(`700 20px ${FONT}`).then(() => {
+document.fonts.load(`800 20px ${FONT}`).then(() => {
   cardFaces.clear();
 }).catch(() => {});
 
-joinCharacters.append(...CHARACTERS.slice(0, 5).map((look) => {
+for (const el of document.querySelectorAll(".logo")) el.src = logoUrl(COLORS.paper, COLORS.wall);
+document.getElementById("favicon").href = logoUrl(COLORS.paper, COLORS.ink);
+
+joinCharacters.append(...["fox", "owl", "panda", "rabbit", "frog"].map((key) => {
   const img = document.createElement("img");
   img.className = "portrait";
   img.alt = "";
-  img.src = portraitUrl(look);
+  img.src = portraitUrl(key);
   return img;
 }));
 
 nameInput.value = localStorage.getItem("themind-name") || "";
-joinRoom.textContent = roomFromLink ? `You're invited to room ${room}!` : "Play in sync, without a word.";
+joinRoom.textContent = roomFromLink ? `You're invited to room ${room}` : "No talking. No signs. Just one mind.";
 setJoining(false);
 setupSharing();
 // Page reloaded (phones do it on their own to save memory): take the seat back.
@@ -837,3 +865,4 @@ if (sessionStorage.getItem(seatKey) && nameInput.value) join();
 
 // Expose state for debugging (browser console: window.__debugState)
 window.__debugState = state;
+window.__pushedCards = () => Table.pushedCards(tableView);

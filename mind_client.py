@@ -1,5 +1,5 @@
 """
-The Mind - Pygame client
+MINDZE - Pygame client
 
 Launch (once mind_server.py is running):
     python3 mind_client.py                       -> connects to localhost
@@ -93,7 +93,7 @@ def send_message(msg):
 
 pygame.init()
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
-pygame.display.set_caption("The Mind")
+pygame.display.set_caption("MINDZE")
 clock = pygame.time.Clock()
 
 font_card = pygame.font.SysFont(None, 56)
@@ -359,7 +359,7 @@ def draw_plus_minus_button(rect, label):
 
 def draw_lobby():
     screen.fill((25, 25, 35))
-    title = font_big.render("The Mind - waiting room", True, (255, 255, 255))
+    title = font_big.render("MINDZE - waiting room", True, (255, 255, 255))
     screen.blit(title, title.get_rect(center=(WIDTH / 2, 90)))
     names = [p["name"] for p in state.players_public.values()]
     for i, name in enumerate(names):
