@@ -24,6 +24,14 @@ const gameScreen = document.getElementById("game-screen");
 const joinForm = document.getElementById("join-form");
 const nameInput = document.getElementById("name-input");
 const joinError = document.getElementById("join-error");
+const joinButton = joinForm.querySelector("button");
+const joinRoom = document.getElementById("join-room");
+const connectionStatus = document.getElementById("connection-status");
+
+const shareLink = document.getElementById("share-link");
+const shareButton = document.getElementById("share-button");
+const shareQr = document.getElementById("share-qr");
+const shareNote = document.getElementById("share-note");
 
 const playerList = document.getElementById("player-list");
 const settingLives = document.getElementById("setting-lives");
@@ -129,7 +137,29 @@ function composePosition(origin, target, progress, lateral) {
 // Networking
 // --------------------------------------------------------------------
 
+const CLOSE_REPLACED = 4001;
+const PING_INTERVAL_MS = 20000;
+const PONG_TIMEOUT_MS = 8000;
+const BUSY_RETRY_MS = 4000;
+
 let ws = null;
+let wantConnection = false; // true from "Join" until refused
+let retryCount = 0;
+let retryTimer = null;
+let pongTimer = null;
+
+function newRoomCode() {
+  const letters = "ABCDEFGHJKMNPQRSTUVWXYZ"; // no I, L, O: easy to misread
+  const random = crypto.getRandomValues(new Uint8Array(5));
+  return [...random].map((n) => letters[n % letters.length]).join("");
+}
+
+const roomFromLink = (new URLSearchParams(location.search).get("room") || "")
+  .toUpperCase()
+  .replace(/[^A-Z0-9]/g, "")
+  .slice(0, 12);
+const room = roomFromLink || newRoomCode();
+const seatKey = `themind-seat-${room}`;
 
 function send(msg) {
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -137,56 +167,148 @@ function send(msg) {
   }
 }
 
-async function connect() {
-  // Behind a free ngrok tunnel, the WebSocket handshake gets intercepted by
-  // the warning page ("interstitial") unless it's already been bypassed.
-  // This request triggers the bypass (cookie) before opening the WebSocket.
-  // Unrelated to ngrok, it has no effect.
-  try {
-    await fetch(location.origin + "/", { headers: { "ngrok-skip-browser-warning": "true" } });
-  } catch (err) {
-    // ignore: not blocking, we still attempt the WebSocket connection
-  }
+function connect() {
+  clearTimeout(retryTimer);
+  dropConnection();
 
   const protocol = location.protocol === "https:" ? "wss" : "ws";
-  ws = new WebSocket(`${protocol}://${location.host}/ws`);
+  const socket = new WebSocket(`${protocol}://${location.host}/ws`);
+  ws = socket;
 
-  ws.addEventListener("open", () => {
-    const btn = joinForm.querySelector("button");
-    btn.disabled = false;
-    btn.textContent = "Join";
+  socket.addEventListener("open", () => {
+    if (ws !== socket) return;
+    send({
+      type: "join",
+      room,
+      name: nameInput.value.trim() || "Player",
+      // This tab's seat, or else the one another tab of this browser left.
+      token: sessionStorage.getItem(seatKey),
+      previous: localStorage.getItem(seatKey),
+    });
   });
 
-  ws.addEventListener("close", () => {
-    if (state.phase !== "game_over" && !joinError.textContent) {
-      joinError.textContent = "Connection to server lost.";
-    }
-  });
-
-  ws.addEventListener("message", (event) => {
+  socket.addEventListener("message", (event) => {
+    if (ws !== socket) return;
+    clearTimeout(pongTimer);
     handleMessage(JSON.parse(event.data));
+  });
+
+  socket.addEventListener("close", (event) => {
+    if (ws !== socket) return;
+    ws = null;
+    if (event.code === CLOSE_REPLACED) {
+      wantConnection = false;
+      showConnectionLost("You joined from another tab. Reload this page to play here.");
+    } else if (wantConnection) {
+      showConnectionLost("Reconnecting...");
+      retryTimer = setTimeout(connect, Math.min(5000, 500 * 2 ** retryCount));
+      retryCount += 1;
+    }
   });
 }
 
-connect();
+// Forget the current socket right away: a dead one can take minutes to
+// report that it is closed.
+function dropConnection() {
+  clearTimeout(pongTimer);
+  if (!ws) return;
+  const old = ws;
+  ws = null;
+  old.close();
+}
+
+function checkConnection() {
+  if (!wantConnection) return;
+  if (!ws) {
+    connect();
+  } else if (ws.readyState === WebSocket.OPEN) {
+    send({ type: "ping" });
+    clearTimeout(pongTimer);
+    pongTimer = setTimeout(() => {
+      showConnectionLost("Reconnecting...");
+      connect();
+    }, PONG_TIMEOUT_MS);
+  }
+}
+
+// The regular ping also keeps free hosting awake while people wait.
+setInterval(checkConnection, PING_INTERVAL_MS);
+// Back from another app (where the link was being sent): reconnect at once.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") checkConnection();
+});
+window.addEventListener("online", checkConnection);
+
+function showConnectionLost(text) {
+  connectionStatus.textContent = text;
+  connectionStatus.classList.remove("hidden");
+}
+
+function setJoining(joining) {
+  joinButton.disabled = joining;
+  joinButton.textContent = joining ? "Connecting..." : roomFromLink ? "Join the game" : "Create a game";
+}
+
+async function join() {
+  localStorage.setItem("themind-name", nameInput.value.trim());
+  joinError.textContent = "";
+  setJoining(true);
+  if (location.hostname.includes("ngrok")) {
+    // A free ngrok tunnel blocks the WebSocket behind its warning page until
+    // this request sets the cookie that skips it.
+    await fetch("/", { headers: { "ngrok-skip-browser-warning": "true" } }).catch(() => {});
+  }
+  wantConnection = true;
+  connect();
+}
 
 joinForm.addEventListener("submit", (evt) => {
   evt.preventDefault();
-  const name = nameInput.value.trim() || "Player";
-  send({ type: "join", name });
-  joinForm.querySelector("button").disabled = true;
+  join();
 });
+
+function onWelcome(msg) {
+  state.myId = msg.id;
+  retryCount = 0;
+  sessionStorage.setItem(seatKey, msg.token);
+  localStorage.setItem(seatKey, msg.token);
+  history.replaceState(null, "", `/?room=${room}`);
+  connectionStatus.classList.add("hidden");
+  setJoining(false);
+  draggingCard = null;
+  if (msg.started) {
+    state.locked = msg.locked;
+    state.defeatReveal = null;
+    defeatPanel.classList.add("hidden");
+    setPhase("playing");
+  } else if (state.phase !== "game_over") {
+    setPhase("lobby");
+  }
+}
+
+function onRefused(msg) {
+  dropConnection();
+  connectionStatus.classList.add("hidden");
+  setPhase("join");
+  if (msg.code === "in_progress") {
+    joinError.textContent = "A game is in progress. You'll join automatically when it ends.";
+    joinButton.textContent = "Waiting...";
+    retryTimer = setTimeout(connect, BUSY_RETRY_MS);
+  } else {
+    wantConnection = false;
+    joinError.textContent = msg.reason;
+    setJoining(false);
+  }
+}
 
 function handleMessage(msg) {
   switch (msg.type) {
     case "welcome":
-      state.myId = msg.id;
-      setPhase("lobby");
+      onWelcome(msg);
       break;
 
     case "join_refused":
-      joinError.textContent = msg.reason;
-      joinForm.querySelector("button").disabled = false;
+      onRefused(msg);
       break;
 
     case "state":
@@ -201,7 +323,7 @@ function handleMessage(msg) {
         updateLobby();
       }
       if (state.awaitingVotes) {
-        voteStatus.textContent = `${state.votesCast} / ${state.players.length} voted`;
+        voteStatus.textContent = voteCountText();
       }
       break;
 
@@ -285,6 +407,10 @@ chatToggle.addEventListener("click", () => {
 // Defeat reveal + blame vote
 // --------------------------------------------------------------------
 
+function voteCountText() {
+  return `${state.votesCast} / ${state.players.filter((p) => p.connected).length} voted`;
+}
+
 function showDefeatPanel() {
   const reveal = state.defeatReveal;
   defeatTiming.textContent =
@@ -305,7 +431,7 @@ function showDefeatPanel() {
     });
     voteButtons.appendChild(btn);
   }
-  voteStatus.textContent = `${state.votesCast} / ${state.players.length} voted`;
+  voteStatus.textContent = voteCountText();
   voteSection.classList.remove("hidden");
   voteResultBox.classList.add("hidden");
   defeatPanel.classList.remove("hidden");
@@ -319,7 +445,9 @@ function showVoteResult(msg) {
   const blamedText = msg.blamed.length ? msg.blamed.join(" and ") : "no one (complete tie)";
   voteResultBox.innerHTML = "";
   const title = document.createElement("p");
-  title.innerHTML = `<strong>Collective blame: ${blamedText}</strong> 🙈`;
+  const strong = document.createElement("strong");
+  strong.textContent = `Collective blame: ${blamedText}`; // names come from other players
+  title.append(strong, " 🙈");
   voteResultBox.appendChild(title);
   for (const line of lines) {
     const p = document.createElement("p");
@@ -364,17 +492,68 @@ function updateLobby() {
   for (const p of state.players) {
     const li = document.createElement("li");
     const shameTag = p.shame > 0 ? ` \u{1F648}${p.shame}` : "";
-    li.textContent = p.name + (p.id === state.myId ? " (you)" : "") + shameTag;
+    li.textContent = p.name + (p.id === state.myId ? " (you)" : "") + shameTag + (p.connected ? "" : " (away)");
+    li.classList.toggle("away", !p.connected);
     playerList.appendChild(li);
   }
   if (document.activeElement !== settingLives) settingLives.value = state.settings.starting_lives;
   if (document.activeElement !== settingLevel) settingLevel.value = state.settings.starting_level;
 
-  const enoughPlayers = state.players.length >= 2;
+  const present = state.players.filter((p) => p.connected).length;
+  const enoughPlayers = present >= 2;
   startButton.disabled = !enoughPlayers;
   startButton.textContent = enoughPlayers
-    ? `Start the game (${state.players.length} players)`
+    ? `Start the game (${present} players)`
     : "Waiting for a 2nd player...";
+}
+
+// --------------------------------------------------------------------
+// Sharing the room
+// --------------------------------------------------------------------
+
+const roomLink = `${location.origin}/?room=${room}`;
+
+function flashShareButton(text) {
+  shareButton.textContent = text;
+  setTimeout(() => (shareButton.textContent = shareLabel), 2000);
+}
+
+// Phones and tablets open their own share sheet (WhatsApp, Messages...);
+// computers copy the link.
+const useShareSheet = Boolean(navigator.share) && matchMedia("(pointer: coarse)").matches;
+const shareLabel = useShareSheet ? "Send the link" : "Copy the link";
+
+async function shareRoom() {
+  if (useShareSheet) {
+    try {
+      await navigator.share({ title: "The Mind", text: "Join my game of The Mind!", url: roomLink });
+    } catch (err) {
+      // share sheet closed without sending
+    }
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(roomLink);
+    flashShareButton("Copied!");
+  } catch (err) {
+    // No clipboard access over plain http: select the link for a manual copy.
+    shareLink.focus();
+    shareLink.select();
+    flashShareButton("Press Ctrl+C / Cmd+C");
+  }
+}
+
+shareButton.addEventListener("click", shareRoom);
+shareLink.addEventListener("focus", () => shareLink.select());
+
+function setupSharing() {
+  shareLink.value = roomLink;
+  shareButton.textContent = shareLabel;
+  shareQr.src = `/qr.svg?room=${room}`;
+  if (["localhost", "127.0.0.1"].includes(location.hostname)) {
+    shareNote.textContent =
+      "This link only works on this computer. For people on your Wi-Fi, open the address shown in the server's terminal instead.";
+  }
 }
 
 settingLives.addEventListener("change", sendConfig);
@@ -732,7 +911,7 @@ function renderPlaying() {
     ctx.fillStyle = "#d2d2dc";
     ctx.font = "16px system-ui, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(`${p.name} - ${p.cards_left} card${p.cards_left > 1 ? "s" : ""}${shameTag}`, seat.x, seat.y - 34);
+    ctx.fillText(`${p.name} - ${p.cards_left} card${p.cards_left > 1 ? "s" : ""}${shameTag}${p.connected ? "" : " (away)"}`, seat.x, seat.y - 34);
 
     const revealed = state.defeatReveal && state.defeatReveal.hands.find((h) => h.id === p.id);
     if (revealed) {
@@ -766,6 +945,13 @@ function renderPlaying() {
 }
 
 requestAnimationFrame(frame);
+
+nameInput.value = localStorage.getItem("themind-name") || "";
+joinRoom.textContent = roomFromLink ? `You're invited to room ${room}` : "";
+setJoining(false);
+setupSharing();
+// Page reloaded (phones do it on their own to save memory): take the seat back.
+if (sessionStorage.getItem(seatKey) && nameInput.value) join();
 
 // Expose state for debugging (browser console: window.__debugState)
 window.__debugState = state;

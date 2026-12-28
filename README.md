@@ -1,77 +1,68 @@
 # The Mind
 
-Two ways to play:
-- **Web client** (recommended): in a browser, drag-and-drop with mouse or
-  touch, built-in chat. This is the one to use for playing with friends
-  over a link.
-- **Desktop client** (`mind_client.py`, Pygame): a native window, useful
-  for testing locally without a browser.
+A cooperative card game for 2 to 8 players, on a phone or a computer, right
+in the browser. Your friends have nothing to install: you send them a link.
 
-Both connect to the same server and can coexist in the same game.
+## Playing with friends
 
-## Requirements
+1. Open the game, enter your name, and press **Create a game**.
+2. Send the link shown in the waiting room, or have your friends scan the QR
+   code.
+3. Once everyone is in the list, anyone can press **Start**.
+
+Each link leads to its own room, so several groups can play at once. The same
+link works again next time: you can keep one for your group, and even choose
+its name (letters and digits, 12 at most), for example `/?room=FRIENDS`.
+Anyone who has the link can join.
+
+If a phone locks or the page reloads, the player gets their seat and cards
+back. A seat is kept for 2 minutes during a game and 10 minutes in the
+waiting room.
+
+## Put the game online (once)
+
+The game needs a server that stays reachable. [Render](https://render.com)
+hosts it for free, from this repository:
+
+1. Press the button below and sign in with GitHub.
+
+   [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/Gabybrenot/TheMind)
+
+2. Confirm. The settings come from `render.yaml`, on the free plan.
+3. When the deployment is finished, Render shows the address of the game
+   (`https://....onrender.com`). That address doesn't change.
+
+Limits of the free plan: after 15 minutes without players the server goes to
+sleep, and the next visit takes about a minute to load. Shame scores are
+erased whenever it sleeps or restarts.
+
+## Running it on your own computer
 
 Python 3.9 or newer.
-
-## Installation
 
 ```
 git clone https://github.com/Gabybrenot/TheMind.git
 cd TheMind
 pip install -r requirements.txt
-```
-
-`requirements.txt` installs `aiohttp` (required, for the server) plus
-`pygame` and `websockets` (only needed if you plan to run the desktop
-client `mind_client.py`).
-
-## Starting a game
-
-**1. Start the server** (do this once per host machine, keep the terminal
-   open for the whole game):
-
-```
 python3 mind_server.py
 ```
 
-You should see:
+The terminal shows two addresses: one for this computer, one for phones and
+computers on the same Wi-Fi. `Ctrl+C` stops the server. Set the `PORT`
+environment variable to use a port other than `8765`.
 
-```
-The Mind server at http://0.0.0.0:8765/  (Ctrl+C to stop)
-```
-
-**2. Join the game**, locally on the same machine or the same network:
-
-```
-http://localhost:8765/
-```
-
-Each person opens this link in their browser, enters their name, and
-joins the waiting room. Once at least 2 players are present, anyone can
-start the game.
-
-**3. Stop the server**: `Ctrl+C` in the terminal that launched it. Nothing
-keeps running in the background afterward.
-
-The port is hardcoded to `8765` (`mind_server.py`, `PORT` variable).
-
-### Playing with friends outside your network
-
-The server is only reachable on your local network by default. To open
-the game to the outside (the Internet), use a tunnel such as
-[ngrok](https://ngrok.com):
-
-```
-ngrok http 8765
-```
-
-Then send the generated public link (`https://....ngrok-free.dev`) — it
-changes every time ngrok is restarted.
+To open this local server to the Internet temporarily, use a tunnel such as
+[ngrok](https://ngrok.com) (`ngrok http 8765`), open the public address it
+gives, and create the game from there.
 
 ### Desktop client (optional)
 
+A native window (Pygame) that can join the same games as the browser. It
+doesn't take its seat back after losing the connection.
+
 ```
-python3 mind_client.py [server_address] [name]
+pip install -r requirements-desktop.txt
+python3 mind_client.py [server_address or "game link"] [name]
 ```
 
 With no arguments, it connects to `localhost` and asks for your name on
@@ -108,7 +99,10 @@ web/
   index.html          Web client page
   game.js              Web client logic (Canvas rendering, networking)
   style.css            Styling
-requirements.txt      Python dependencies
+requirements.txt      Server dependencies
+requirements-desktop.txt  Desktop client dependencies
+render.yaml           Free hosting settings (Render)
+tests/                Server tests: python3 -m unittest discover tests
 card_push_prototype.py  Original prototype (standalone card-push
                       mechanic, no networking) - kept for reference
 ```

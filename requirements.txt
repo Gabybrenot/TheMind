@@ -1,7 +1,3 @@
-# Server (required): serves the web client and runs the game
+# Server: serves the web client and runs the game
 aiohttp>=3.9
-
-# Optional desktop client (mind_client.py) - not needed if you only
-# play from the browser
-pygame>=2.5
-websockets>=12.0
+segno>=1.6
