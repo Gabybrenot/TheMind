@@ -531,6 +531,47 @@ canvas {
   font-size: 1.5rem;
 }
 
+#defeat-report {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: clamp(1.05rem, 4.4vw, 1.2rem);
+  line-height: 1.4;
+}
+
+#defeat-report .mini-card {
+  min-width: 36px;
+  height: 40px;
+  font-size: 1.1rem;
+  vertical-align: middle;
+}
+
+.gauge {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 1rem;
+  color: var(--ink-soft);
+}
+
+.gauge-track {
+  position: relative;
+  flex: 1;
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, #d5ded9 67%, var(--accent) 67%); /* 67%: released there, a card is played */
+}
+
+.gauge-track i {
+  position: absolute;
+  top: 50%;
+  width: 16px;
+  height: 24px;
+  border-radius: 4px;
+  background: var(--ink);
+  transform: translate(-50%, -50%);
+}
+
 #vote-buttons {
   display: flex;
   flex-direction: column;
@@ -552,6 +593,24 @@ canvas {
   background: var(--accent);
 }
 
+.vote-name small {
+  display: block;
+  font-size: 0.95rem;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+#vote-buttons button.blank {
+  justify-content: center;
+  padding: 14px;
+  background: transparent;
+  border: 2px solid var(--ink);
+}
+
+#vote-buttons button.blank.selected {
+  background: var(--accent);
+}
+
 .vote-name {
   overflow-wrap: anywhere;
 }
@@ -570,7 +629,25 @@ canvas {
   font-size: 1rem;
 }
 
-.mini-card.closest {
+@media (max-width: 480px) {
+  #defeat-panel {
+    gap: 10px;
+    padding: 16px;
+  }
+
+  #vote-buttons {
+    gap: 7px;
+    margin: 8px 0;
+  }
+
+  .vote-cards .mini-card {
+    min-width: 30px;
+    height: 36px;
+    padding: 0 3px;
+  }
+}
+
+.mini-card.lower {
   outline: 4px solid var(--accent);
 }
 

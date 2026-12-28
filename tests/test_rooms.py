@@ -22,6 +22,7 @@ class RoomsTest(AioHTTPTestCase):
         mind_server.rooms.clear()
         mind_server.COUNTDOWN_SECONDS = 0.05
         mind_server.VOTE_RESULT_DISPLAY_SECONDS = 0.05
+        mind_server.DEFEAT_PAUSE_SECONDS = 0.05
         mind_server.GAME_GRACE_SECONDS = 60
         return mind_server.create_app()
 
@@ -80,16 +81,30 @@ class RoomsTest(AioHTTPTestCase):
         await gone.close()
         await self.until(low_ws, "level_countdown", lambda m: m["level"] == 2)
 
-    async def test_defeat_vote_then_back_to_lobby(self):
-        a, _ = await self.join("Ana")
-        b, _ = await self.join("Bob")
-        await a.send_json({"type": "config", "starting_lives": 1, "starting_level": 1})
+    async def lose(self, push=None):
+        """Two players on their last life: the one with the highest card plays
+        it too early. Returns everything needed to vote."""
+        a, wa = await self.join("Ana")
+        b, wb = await self.join("Bob")
+        await a.send_json({"type": "config", "starting_lives": 1, "starting_level": 2})
         await a.send_json({"type": "start"})
-        hands = {ws: (await self.until(ws, "hand"))["hand"][0] for ws in (a, b)}
+        hands = {ws: (await self.until(ws, "hand"))["hand"] for ws in (a, b)}
         await self.until(a, "level_go")
-        loser = max(hands, key=hands.get)
-        await loser.send_json({"type": "play", "value": hands[loser]})
-        await self.until(a, "defeat_reveal")
+        await self.until(b, "level_go")
+        loser = max(hands, key=lambda ws: max(hands[ws]))
+        other = b if loser is a else a
+        if push:
+            await other.send_json({"type": "push", "value": hands[other][0], **push})
+            await self.until(loser, "move")
+        await loser.send_json({"type": "play", "value": max(hands[loser])})
+        result = await self.until(loser, "play_result")
+        self.assertTrue(result["defeated"])
+        reveal = await self.until(a, "defeat_reveal")
+        ids = {a: wa["id"], b: wb["id"]}
+        return a, b, loser, other, hands, ids, reveal
+
+    async def test_defeat_vote_then_back_to_lobby(self):
+        a, b, *_ = await self.lose()
         for ws in (a, b):
             await ws.send_json({"type": "vote", "target_id": 1})
         await self.until(a, "game_over")
@@ -97,6 +112,34 @@ class RoomsTest(AioHTTPTestCase):
         self.assertEqual(saved, {"ABCD": {"Ana": 1}})
         _, msg = await self.join("Cleo")
         self.assertEqual(msg["type"], "welcome")
+
+    async def test_defeat_tells_what_everyone_was_doing(self):
+        # 0.64 of the way forward, 0.27 to the side: 0.45 away from the center
+        a, b, loser, other, hands, ids, reveal = await self.lose({"progress": 0.64, "lateral": 129.6})
+        everything = sorted(hands[a] + hands[b])
+        self.assertEqual((reveal["player"], reveal["value"], reveal["previous"], reveal["right_card"]),
+                         (ids[loser], everything[-1], None, everything[0]))
+        self.assertGreaterEqual(reveal["seconds"], 0)
+        by_id = {h["id"]: h for h in reveal["hands"]}
+        self.assertEqual(by_id[ids[other]]["hand"], hands[other])
+        self.assertEqual(by_id[ids[other]]["on_table"], {"value": hands[other][0], "percent": 55})
+        self.assertIsNone(by_id[ids[loser]]["on_table"])
+
+    async def test_vote_waits_for_the_pause(self):
+        mind_server.DEFEAT_PAUSE_SECONDS = 0.3
+        start = asyncio.get_running_loop().time()
+        await self.lose()
+        self.assertGreaterEqual(asyncio.get_running_loop().time() - start, 0.3)
+
+    async def test_blank_votes(self):
+        # A tie between a player and "nobody's fault" blames nobody.
+        for votes, blank in (([None, None], 2), ([None, 1], 1)):
+            mind_server.rooms.clear()
+            a, b, *_ = await self.lose()
+            for ws, target in zip((a, b), votes):
+                await ws.send_json({"type": "vote", "target_id": target})
+            result = await self.until(a, "vote_result")
+            self.assertEqual((result["blank"], result["blamed"], result["shame_scores"]), (blank, [], {}))
 
     async def test_animals_are_unique_and_can_be_changed(self):
         a, wa = await self.join("Ana")

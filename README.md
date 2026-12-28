@@ -88,11 +88,13 @@ the command line.
   during the countdown.
 - Sort your hand ascending/descending.
 - Chat (a column on computers, a button on phones), available from the lobby through to the end of the game.
-- On defeat: the game freezes, remaining hands are revealed (with the
-  card closest to the one played too early highlighted), the time
-  between the last two cards played is shown, then a vote decides who's
-  to blame — their shame score (🙈, persistent across games) goes up by
-  one.
+- On defeat: the losing card lands, the table freezes for a moment, then
+  the vote opens with everything needed to judge: who played what, after
+  which card and how many seconds, who had the right card, and whether it
+  was on the table and how close to the center (0% at the edge, 100% at
+  the center). The most voted player's shame score (🙈, persistent across
+  games) goes up by one. A blank vote says it's nobody's fault, and wins
+  ties.
 - "Play again" button at the end of a game: back to the lobby without
   restarting the server.
 
